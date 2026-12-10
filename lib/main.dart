@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:llamadart/llamadart.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'data/chat_database.dart';
 import 'llm/llm_service.dart';
@@ -11,6 +13,16 @@ import 'ui/conversation_list_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // sqflite chỉ có sẵn trên Android/iOS; desktop dùng bản FFI.
+  if (!kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.linux ||
+          defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.macOS)) {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  }
+
   final database = await ChatDatabase.open();
   final deviceStore = DeviceStore(database.raw);
   await deviceStore.ensureTable();
