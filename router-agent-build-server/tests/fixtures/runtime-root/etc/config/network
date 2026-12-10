@@ -1,0 +1,2 @@
+config interface 'lan'
+	option proto 'static'
