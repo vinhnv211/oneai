@@ -41,10 +41,11 @@ Hai loại giao dịch được hiện thực:
 
 - `network.lan` (`network_set_*`): các trường được kiểm tra là `interface`,
   `proto`, `ipaddr`, `netmask` và `gateway`; section phải là `lan`.
-- Wi-Fi (`wifi_set_*`): đổi SSID và/hoặc mật khẩu của **một** AP mỗi request.
-  Target chỉ là `rax0` (radio `MT7993.1.1`) hoặc `ra0` (`MT7993.1.2`) từ bảng
-  biên dịch sẵn; section phải thuộc đúng `wifi-device`, `mode=ap`, không bị
-  disable. Không bao giờ chạm `apcli*` hay `ra2`.
+- Wi-Fi (`wifi_set_*`): đổi SSID và/hoặc mật khẩu của AP chính. Target là
+  `rax0` (radio `MT7993.1.1`), `ra0` (`MT7993.1.2`), hoặc `all` = cả hai trong
+  một giao dịch; chỉ lấy từ bảng biên dịch sẵn. Mọi section liên quan phải thuộc
+  đúng `wifi-device`, `mode=ap`, không bị disable, nếu không cả request bị từ
+  chối. Không bao giờ chạm `apcli*`, `ra1`, `ra2` hay `rax1`.
 
 Luồng bắt buộc là preview → người dùng xác nhận → apply → ứng dụng kết nối lại
 và kiểm tra sức khỏe → health-confirm. Plan token và health token là token riêng

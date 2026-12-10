@@ -51,6 +51,20 @@ int main(void)
     CHECK(rb_wifi_target_find("apclix0") == NULL);
     CHECK(rb_wifi_target_find("rax0;reboot") == NULL);
     CHECK(rb_wifi_target_find(NULL) == NULL);
+    CHECK(rb_wifi_target_find("all") == NULL);           /* "all" is never a section */
+
+    /* "all" expands to the whole table in order; one name to itself; others to nothing. */
+    {
+        const rb_wifi_target_t *list[RB_WIFI_TARGETS_MAX];
+        CHECK(rb_wifi_targets_expand("all", list, RB_WIFI_TARGETS_MAX) == 2U);
+        CHECK(strcmp(list[0]->section, "rax0") == 0 && strcmp(list[1]->section, "ra0") == 0);
+        CHECK(rb_wifi_targets_expand("all", list, 1U) == 0U);
+        CHECK(rb_wifi_targets_expand("ra0", list, RB_WIFI_TARGETS_MAX) == 1U && list[0] == rb_wifi_target_find("ra0"));
+        CHECK(rb_wifi_targets_expand("ra2", list, RB_WIFI_TARGETS_MAX) == 0U);
+        CHECK(rb_wifi_targets_expand("ALL", list, RB_WIFI_TARGETS_MAX) == 0U);
+        CHECK(rb_wifi_targets_expand(NULL, list, RB_WIFI_TARGETS_MAX) == 0U);
+        CHECK(rb_wifi_targets_expand("rax0", NULL, RB_WIFI_TARGETS_MAX) == 0U);
+    }
 
     /* Anything that is not a known radio never reaches execve. */
     CHECK(rb_wifi_reload("MT7993.1.1; reboot", 5U) != 0 && errno == EINVAL);

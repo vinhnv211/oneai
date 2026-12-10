@@ -43,8 +43,8 @@ static const tool_definition_t tools[] = {
     {"network_set_preview", "Preview a validated network.lan change and return a short-lived plan token; does not apply the change.", NULL, router_tool_network_set_preview, TOOL_INPUT_NETWORK_PREVIEW},
     {"network_set_apply", "Apply a previously previewed network plan after explicit confirmation; may interrupt connectivity and is protected by rollback.", NULL, router_tool_network_set_apply, TOOL_INPUT_NETWORK_APPLY},
     {"network_set_health_confirm", "Finalize a pending network change after the app reconnects and verifies router health.", NULL, router_tool_network_set_health_confirm, TOOL_INPUT_NETWORK_HEALTH_CONFIRM},
-    {"wifi_set_preview", "Preview an SSID and/or password change for one Wi-Fi AP (rax0 or ra0) and return a short-lived plan token; does not apply the change and never echoes the password.", NULL, router_tool_wifi_set_preview, TOOL_INPUT_WIFI_PREVIEW},
-    {"wifi_set_apply", "Apply a previously previewed Wi-Fi plan after explicit confirmation; clients on that AP will disconnect, and the change is rolled back unless confirmed within 180 seconds.", NULL, router_tool_wifi_set_apply, TOOL_INPUT_NETWORK_APPLY},
+    {"wifi_set_preview", "Preview an SSID and/or password change for the main Wi-Fi AP and return a short-lived plan token; target all sets both bands (rax0 and ra0) to the same SSID/password in one transaction, rax0 or ra0 changes one band. Does not apply the change and never echoes the password.", NULL, router_tool_wifi_set_preview, TOOL_INPUT_WIFI_PREVIEW},
+    {"wifi_set_apply", "Apply a previously previewed Wi-Fi plan after explicit confirmation; clients on the changed AP(s) will disconnect, and the change is rolled back unless confirmed within 180 seconds.", NULL, router_tool_wifi_set_apply, TOOL_INPUT_NETWORK_APPLY},
     {"wifi_set_health_confirm", "Finalize a pending Wi-Fi change after the app reconnects using the new SSID/password.", NULL, router_tool_wifi_set_health_confirm, TOOL_INPUT_NETWORK_HEALTH_CONFIRM},
 };
 
@@ -305,6 +305,7 @@ static struct json_object *new_input_schema(const tool_definition_t *tool)
         struct json_object *password = json_object_new_object();
         struct json_object *required = json_object_new_array();
         json_object_object_add(target, "type", json_object_new_string("string"));
+        json_object_array_add(targets, json_object_new_string("all"));
         json_object_array_add(targets, json_object_new_string("rax0"));
         json_object_array_add(targets, json_object_new_string("ra0"));
         json_object_object_add(target, "enum", targets);

@@ -31,6 +31,8 @@ static const rb_wifi_target_t targets[] = {
     { "rax0", "MT7993_1_1", "MT7993.1.1" },
     { "ra0",  "MT7993_1_2", "MT7993.1.2" }
 };
+_Static_assert((sizeof(targets) / sizeof(targets[0])) == RB_WIFI_TARGETS_MAX,
+               "RB_WIFI_TARGETS_MAX must match the target table");
 
 const rb_wifi_target_t *rb_wifi_target_find(const char *section)
 {
@@ -40,6 +42,23 @@ const rb_wifi_target_t *rb_wifi_target_find(const char *section)
         if (strcmp(targets[index].section, section) == 0) return &targets[index];
     }
     return NULL;
+}
+
+size_t rb_wifi_targets_expand(const char *name, const rb_wifi_target_t **out, size_t out_count)
+{
+    const size_t table_count = sizeof(targets) / sizeof(targets[0]);
+    const rb_wifi_target_t *single;
+    size_t index;
+    if ((name == NULL) || (out == NULL)) return 0U;
+    if (strcmp(name, RB_WIFI_TARGET_ALL) == 0) {
+        if (out_count < table_count) return 0U;
+        for (index = 0U; index < table_count; index++) out[index] = &targets[index];
+        return table_count;
+    }
+    single = rb_wifi_target_find(name);
+    if ((single == NULL) || (out_count < 1U)) return 0U;
+    out[0] = single;
+    return 1U;
 }
 
 static bool known_radio(const char *radio)

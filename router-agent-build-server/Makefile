@@ -1,7 +1,7 @@
 PREFIX ?= /usr
 DESTDIR ?=
 #OPENWRT_STAGING_ROOT ?= /opt/intership/toolchains/staging_dir
-OPENWRT_STAGING_ROOT ?= $(HOME)/Documents 
+OPENWRT_STAGING_ROOT ?= $(HOME)/Documents
 OPENWRT_TARGET_DIR ?= $(OPENWRT_STAGING_ROOT)/target-aarch64_cortex-a53_musl
 OPENWRT_TOOLCHAIN_DIR ?= $(OPENWRT_STAGING_ROOT)/toolchain-aarch64_cortex-a53_gcc-8.4.0_musl
 OPENWRT_CROSS_PREFIX ?= $(OPENWRT_TOOLCHAIN_DIR)/bin/aarch64-openwrt-linux-musl-

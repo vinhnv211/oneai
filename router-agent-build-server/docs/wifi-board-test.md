@@ -1,7 +1,7 @@
 # Kiểm thử đổi Wi-Fi trên board thật (`wifi_set_*`)
 
-Phạm vi: AP `rax0` (2.4 GHz, radio `MT7993.1.1`). `ra0` có trong bảng target
-nhưng **không** được kiểm trong tài liệu này. Không bao giờ đổi `apcli*`, `ra2`.
+Phạm vi: AP `rax0` (radio `MT7993.1.1`), và `target: "all"` (`rax0` + `ra0`)
+ở mục 13. Không bao giờ đổi `apcli*`, `ra1`, `ra2`, `rax1`.
 
 ## Mock và board thật khác nhau ở đâu
 
@@ -509,3 +509,45 @@ Mong đợi: md5 trùng `BASE_MD5`, `state=rolled_back`, `pending/` chỉ còn
 ```sh
 unset NEW_PASS TMP_PASS WIFI_PASS REPLY; unset -f ssh 2>/dev/null; rm -f /tmp/ssh-board-*
 ```
+
+## 13. Test E — `target: "all"` (cả hai băng tần)
+
+Chuẩn bị terminal như mục 12.1 (`ROUTER_DEST`, `mcp_call`). Ghi SSID gốc của hai
+băng để so sánh:
+
+```sh
+ssh "$ROUTER_DEST" 'for s in rax0 ra0; do echo "$s uci=$(uci -q get wireless.$s.ssid) live=$(hostapd_cli -p /var/run/hostapd -i $s status | sed -n "s/^ssid\[0\]=//p")"; done; ls /etc/router-agent/transactions/pending/'
+```
+
+### 13.1 `tools/list` có `all`
+
+Mong đợi: `wifi_set_preview` có `"enum":["all","rax0","ra0"]`.
+
+### 13.2 Không xác nhận → guard rollback cả hai
+
+```sh
+OUT=$(mcp_call wifi_set_preview '{"target":"all","ssid":"0neai-test"}'); printf '%s\n' "$OUT"
+PLAN=$(printf '%s' "$OUT" | grep -o '[0-9a-f]\{64\}' | sed -n 1p)
+mcp_call wifi_set_apply "{\"plan_token\":\"$PLAN\",\"confirmed\":true}"; date
+```
+
+Mong đợi:
+
+- preview: `targets` = `["rax0","ra0"]`, `changes.ssid` có hai phần tử với
+  `before` là SSID gốc **riêng** của từng băng;
+- apply: `pending_health_confirmation`, `target` = `all`;
+- `uci` và `hostapd` của **cả** `rax0` lẫn `ra0` là `0neai-test`; quét Wi-Fi
+  (`nmcli -t -f CHAN,SSID dev wifi list --rescan yes`) thấy `0neai-test` ở cả
+  kênh 2.4 GHz và 5 GHz (beacon có thể mất ~25 s mới hiện).
+
+Không gọi health_confirm. Sau 180 s, chạy lại lệnh đọc SSID ở đầu mục: mỗi băng
+trở về SSID gốc **của nó** (hai giá trị khác nhau), `finalized.record` có
+`state=rolled_back`.
+
+### 13.3 Đổi thật và xác nhận
+
+Dùng script hỏi SSID/mật khẩu bằng `read -s` để mật khẩu không hiện trên màn
+hình hay lịch sử shell. Sau apply, kết nối một thiết bị vào SSID mới bằng mật
+khẩu mới (cả 2.4 GHz và 5 GHz nếu thiết bị hỗ trợ), rồi gọi
+`wifi_set_health_confirm` trong 180 s. Mong đợi `{"status":"confirmed"}` và
+`finalized.record` có `state=confirmed`.

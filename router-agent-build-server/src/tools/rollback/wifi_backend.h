@@ -13,8 +13,19 @@ typedef struct {
 
 #define RB_WIFI_RELOAD_TIMEOUT_SECONDS 60U
 
-/* Returns the fixed table entry for a section name, or NULL if it is not supported. */
+/* Returns the fixed table entry for a section name, or NULL if it is not supported.
+ * "all" is not a section and is never found here. */
 const rb_wifi_target_t *rb_wifi_target_find(const char *section);
+
+/* Request target that means every entry of the table: the main AP of both bands
+ * (rax0 and ra0) set to the same SSID/password in one guarded transaction. */
+#define RB_WIFI_TARGET_ALL "all"
+#define RB_WIFI_TARGETS_MAX 2U
+
+/* Expands a request target ("all" or a section from the table) into table entries,
+ * in table order. Returns the number written to out, or 0 if name is not supported
+ * or out has room for fewer entries than name expands to. */
+size_t rb_wifi_targets_expand(const char *name, const rb_wifi_target_t **out, size_t out_count);
 
 /* Runs "/sbin/wifi reload [radio]" with fork+execve, fixed argv, minimal environment,
  * stdio on /dev/null and a timeout. radio must be NULL (all radios) or a radio from
