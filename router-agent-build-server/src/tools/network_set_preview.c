@@ -318,8 +318,8 @@ int router_tool_network_set_preview(const char *argument, char *output, size_t o
     }
     char data[3072];
     int written = snprintf(data, sizeof(data),
-        "{\"plan_token\":\"%s\",\"deadline\":%lld,\"request\":{\"interface\":\"%s\",\"proto\":\"%s\",\"ipaddr\":\"%s\",\"netmask\":\"%s\",\"gateway\":\"%s\"},\"diff\":{\"proto\":{\"before\":\"%s\",\"after\":\"%s\"},\"ipaddr\":{\"before\":\"%s\",\"after\":\"%s\"},\"netmask\":{\"before\":\"%s\",\"after\":\"%s\"},\"gateway\":{\"before\":\"%s\",\"after\":\"%s\"}}}",
-        plan.token, (long long)plan.deadline, esc_interface, esc_proto, esc_ip, esc_netmask, esc_gateway,
+        "{\"plan_token\":\"%s\",\"health_token\":\"%s\",\"deadline\":%lld,\"request\":{\"interface\":\"%s\",\"proto\":\"%s\",\"ipaddr\":\"%s\",\"netmask\":\"%s\",\"gateway\":\"%s\"},\"diff\":{\"proto\":{\"before\":\"%s\",\"after\":\"%s\"},\"ipaddr\":{\"before\":\"%s\",\"after\":\"%s\"},\"netmask\":{\"before\":\"%s\",\"after\":\"%s\"},\"gateway\":{\"before\":\"%s\",\"after\":\"%s\"}}}",
+        plan.token, plan.health_token, (long long)plan.deadline, esc_interface, esc_proto, esc_ip, esc_netmask, esc_gateway,
         old_proto, esc_proto, old_ip, esc_ip, old_netmask, esc_netmask, old_gateway, esc_gateway);
     if ((written < 0) || ((size_t)written >= sizeof(data))) return tool_print_error_to_buffer("internal_error", "Unable to encode response", output, output_size);
     return tool_print_success_json_to_buffer(data, output, output_size);
@@ -528,19 +528,8 @@ int router_tool_network_set_apply(const char *argument, char *output, size_t out
     test_event("pending");
 #endif
 
-    char health_token[RB_NETWORK_PLAN_TOKEN_HEX_LEN + 1U];
-    if (rb_guard_set_health_token(&context, health_token, sizeof(health_token)) != 0) {
-        rollback_immediate(&context);
-        rb_context_close(&context);
-        return tool_print_error_to_buffer("health_token_failed", "Unable to create health confirmation token", output, output_size);
-    }
-    char esc_token[256];
-    if (tool_json_escape(health_token, esc_token, sizeof(esc_token)) != TOOL_RESULT_OK) {
-        rb_context_close(&context);
-        return tool_print_error_to_buffer("internal_error", "Unable to encode response", output, output_size);
-    }
-    char data[256];
-    int written = snprintf(data, sizeof(data), "{\"status\":\"pending_health_confirmation\",\"health_token\":\"%s\",\"deadline\":%lld}", esc_token, (long long)plan.deadline);
+    char data[128];
+    int written = snprintf(data, sizeof(data), "{\"status\":\"pending_health_confirmation\",\"deadline\":%lld}", (long long)plan.deadline);
     if ((written < 0) || ((size_t)written >= sizeof(data))) { rb_context_close(&context); return tool_print_error_to_buffer("internal_error", "Unable to encode response", output, output_size); }
     rb_context_close(&context);
     return tool_print_success_json_to_buffer(data, output, output_size);

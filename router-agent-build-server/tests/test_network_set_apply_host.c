@@ -15,6 +15,7 @@ static void write_file(const char *path, const char *contents)
 }
 
 static int noop_apply(rb_scope_t scope, void *private_data) { (void)scope; (void)private_data; return 0; }
+static char latest_preview_health_token[RB_NETWORK_PLAN_TOKEN_HEX_LEN + 1U];
 
 static void preview_token(const char *request, char *token, size_t size)
 {
@@ -26,6 +27,11 @@ static void preview_token(const char *request, char *token, size_t size)
     start = strstr(output, "plan_token\":\""); CHECK(start != NULL); start += strlen("plan_token\":\"");
     while ((start[length] != '\0') && (start[length] != '\"')) length++;
     CHECK((length > 0U) && (length < size)); (void)memcpy(token, start, length); token[length] = '\0';
+    start = strstr(output, "health_token\":\""); CHECK(start != NULL); start += strlen("health_token\":\"");
+    length = 0U; while ((start[length] != '\0') && (start[length] != '\"')) length++;
+    CHECK(length == RB_NETWORK_PLAN_TOKEN_HEX_LEN);
+    (void)memcpy(latest_preview_health_token, start, length);
+    latest_preview_health_token[length] = '\0';
 }
 
 static int apply_token(const char *token, int confirmed, const char *suffix, char *output, size_t size)
@@ -34,18 +40,6 @@ static int apply_token(const char *token, int confirmed, const char *suffix, cha
     int written = snprintf(request, sizeof(request), "{\"plan_token\":\"%s\",\"confirmed\":%s%s}", token, confirmed != 0 ? "true" : "false", suffix);
     CHECK((written > 0) && ((size_t)written < sizeof(request)));
     return router_tool_network_set_apply(request, output, size);
-}
-
-static void health_token(const char *output, char *token, size_t size)
-{
-    const char *start = strstr(output, "health_token\":\"");
-    size_t length = 0U;
-    CHECK(start != NULL);
-    start += strlen("health_token\":\"");
-    while ((start[length] != '\0') && (start[length] != '\"')) length++;
-    CHECK((length == RB_NETWORK_PLAN_TOKEN_HEX_LEN) && (length < size));
-    (void)memcpy(token, start, length);
-    token[length] = '\0';
 }
 
 static int confirm_health(const char *token, char *output, size_t size)
@@ -141,7 +135,7 @@ static void health_confirmation_cases(void)
     router_test_backend_reset();
     preview_token(dhcp_preview, plan, sizeof(plan));
     CHECK(apply_token(plan, 1, "", output, sizeof(output)) == 0);
-    health_token(output, health, sizeof(health));
+    (void)snprintf(health, sizeof(health), "%s", latest_preview_health_token);
     CHECK(strcmp(plan, health) != 0);
     CHECK(confirm_health("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", output, sizeof(output)) != 0);
     CHECK(strstr(output, "health_confirmation_failed") != NULL);
@@ -156,7 +150,7 @@ static void health_confirmation_cases(void)
     router_test_backend_reset();
     preview_token(dhcp_preview, plan, sizeof(plan));
     CHECK(apply_token(plan, 1, "", output, sizeof(output)) == 0);
-    health_token(output, health, sizeof(health));
+    (void)snprintf(health, sizeof(health), "%s", latest_preview_health_token);
     CHECK(rb_context_init(&context, ROUTER_AGENT_TEST_STATE_ROOT, ROUTER_AGENT_TEST_CONFIG_ROOT, noop_apply, NULL) == 0);
     CHECK(rb_guard_status(&context, plan, &record) == 0);
     rb_context_close(&context);

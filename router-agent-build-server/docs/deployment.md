@@ -52,19 +52,20 @@ trong terminal đang dùng:
 ```sh
 ROUTER_DEST='root@BOARD_LAN_IP'
 ssh "$ROUTER_DEST" 'mkdir -p /usr/libexec/router-agent'
-scp -p build/mcp_stdio_server build/runtime_probe \
+scp -O -p build/mcp_stdio_server build/runtime_probe \
   "$ROUTER_DEST:/usr/libexec/router-agent/"
 ```
 
 Khi cài mới rollback guard, copy init script và bật service:
 
 ```sh
-scp -p files/init.d/router-agent-rollback-guard "$ROUTER_DEST:/tmp/"
-scp -p build/rollback_guard "$ROUTER_DEST:/usr/libexec/router-agent/"
+scp -O -p files/init.d/router-agent-rollback-guard "$ROUTER_DEST:/tmp/"
+scp -O -p build/rollback_guard "$ROUTER_DEST:/tmp/rollback_guard.new"
 ssh "$ROUTER_DEST" '
-  install -m 0755 /tmp/router-agent-rollback-guard \
-    /etc/init.d/router-agent-rollback-guard
-  chmod 755 /usr/libexec/router-agent/rollback_guard
+  chmod 755 /tmp/router-agent-rollback-guard
+  mv /tmp/router-agent-rollback-guard /etc/init.d/router-agent-rollback-guard
+  chmod 755 /tmp/rollback_guard.new
+  mv /tmp/rollback_guard.new /usr/libexec/router-agent/rollback_guard
   /etc/init.d/router-agent-rollback-guard enable
   /etc/init.d/router-agent-rollback-guard start
 '
@@ -76,14 +77,32 @@ health-confirm hoặc rollback:
 
 ```sh
 ssh "$ROUTER_DEST" '/etc/init.d/router-agent-rollback-guard stop'
-scp -p build/rollback_guard \
-  "$ROUTER_DEST:/usr/libexec/router-agent/rollback_guard"
+scp -O -p build/rollback_guard "$ROUTER_DEST:/tmp/rollback_guard.new"
 ssh "$ROUTER_DEST" '
-  chmod 755 /usr/libexec/router-agent/rollback_guard
+  chmod 755 /tmp/rollback_guard.new
+  mv /tmp/rollback_guard.new /usr/libexec/router-agent/rollback_guard
   /etc/init.d/router-agent-rollback-guard start
   ps | grep "[r]ollback_guard"
 '
 ```
+
+## Cập nhật chỉ MCP server
+
+Khi thay đổi chỉ nằm trong handler tool (ví dụ luồng preview/apply/health
+confirm), chỉ cần cài lại `mcp_stdio_server`; không cần thay `runtime_probe`,
+`rollback_guard` hoặc init script. Copy qua `/tmp` vì một số image OpenWrt
+không có `sftp-server` hoặc lệnh `install`:
+
+```sh
+scp -O -p build/mcp_stdio_server "$ROUTER_DEST:/tmp/mcp_stdio_server.new"
+ssh "$ROUTER_DEST" '
+  chmod 755 /tmp/mcp_stdio_server.new
+  mv /tmp/mcp_stdio_server.new /usr/libexec/router-agent/mcp_stdio_server
+'
+```
+
+`mcp_stdio_server` được mở cho từng SSH exec, nên không cần restart service.
+Không gọi tool trong lúc thay binary.
 
 ## Kiểm tra sau triển khai
 

@@ -1,4 +1,5 @@
 #include "native_apply.h"
+#include "wifi_backend.h"
 #include <errno.h>
 #include <stddef.h>
 
@@ -11,7 +12,7 @@ static int scope_mapping(rb_scope_t scope, const char **object, const char **met
 {
     if ((object == NULL) || (method == NULL)) { errno = EINVAL; return -1; }
     if (scope == RB_SCOPE_NETWORK) { *object = "network"; *method = "reload"; return 0; }
-    if (scope == RB_SCOPE_WIRELESS) { *object = "network.wireless"; *method = "reconf"; return 0; }
+    //if (scope == RB_SCOPE_WIRELESS) { *object = "network.wireless"; *method = "reconf"; return 0; }
     errno = EINVAL;
     return -1;
 }
@@ -67,6 +68,8 @@ static void native_disconnect(void *context) { ubus_free((struct ubus_context *)
 int rb_native_apply(rb_scope_t scope, void *private_data)
 {
     static const rb_native_apply_ops_t ops = { native_connect, native_lookup, native_invoke, native_disconnect };
+        /* This firmware applies Wi-Fi through its own /sbin/wifi, not ubus network.wireless. */
+    if (scope == RB_SCOPE_WIRELESS) return rb_wifi_reload(NULL, RB_WIFI_RELOAD_TIMEOUT_SECONDS);
     return apply_with_ops(scope, &ops, private_data);
 }
 #endif

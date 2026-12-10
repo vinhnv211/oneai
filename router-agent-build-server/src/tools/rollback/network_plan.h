@@ -27,6 +27,8 @@ typedef enum {
 
 typedef struct {
     char token[RB_NETWORK_PLAN_TOKEN_HEX_LEN + 1U];
+    /* Delivered to the app at preview time; activated only by apply. */
+    char health_token[RB_NETWORK_PLAN_TOKEN_HEX_LEN + 1U];
     rb_scope_t scope;
     int64_t created_at;
     int64_t deadline;
@@ -53,5 +55,11 @@ int rb_network_plan_consume(rb_context_t *context, const char *token,
                            const rb_network_request_t *request,
                            rb_network_plan_t *plan);
 const char *rb_network_plan_state_name(rb_network_plan_state_t state);
+
+/* Generic plan-file helpers (plans/ directory, 0600 files) shared with other plan kinds. */
+int rb_plan_new_token(char *out, size_t out_size);
+int rb_plan_write(rb_context_t *context, const char *token, const char *text, size_t length);
+int rb_plan_read(rb_context_t *context, const char *token, char *buffer, size_t size);
+int rb_plan_remove(rb_context_t *context, const char *token);
 
 #endif

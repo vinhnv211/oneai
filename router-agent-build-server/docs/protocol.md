@@ -73,3 +73,17 @@ Handler C dùng một trong hai envelope:
 ```
 
 Client phải parse cả JSON-RPC envelope lẫn JSON nằm trong `content[0].text`.
+
+## Thứ tự đổi IP LAN và mất SSH
+
+`network_set_preview` trả một cặp `plan_token` và `health_token` cùng với
+deadline. App giữ hai token ngoài prompt và lịch sử chat. Khi
+`network_set_apply` reload network, SSH/IP cũ có thể mất trước khi response
+apply đến app; đây là trạng thái có thể xảy ra bình thường, không phải bằng
+chứng apply thất bại.
+
+App phải thử kết nối tới IP mới, kiểm tra `network_get(lan)`, rồi gọi
+`network_set_health_confirm` bằng health token đã nhận ở preview. Guard chỉ
+chấp nhận token đó sau khi apply đã arm transaction pending. App chỉ báo thành
+công sau health-confirm; nếu thiết bị không tự renew DHCP thì mới hướng dẫn
+người dùng tắt/bật Wi-Fi hoặc kết nối lại SSID.

@@ -136,6 +136,8 @@ int rb_guard_arm(rb_context_t *context, const char *plan_token, const void *requ
     existing.state = RB_STATE_STAGED;
     existing.deadline = plan.deadline;
     (void)snprintf(existing.plan_token, sizeof(existing.plan_token), "%s", plan_token);
+    (void)snprintf(existing.health_token, sizeof(existing.health_token), "%s",
+                   plan.health_token);
     if (write_record(context, &existing, "pending.record") != 0) goto arm_err;
 
     /* Ensure the pending record is visible on disk before proceeding. */
@@ -253,6 +255,24 @@ int rb_guard_finalize_health(rb_context_t *context, const char *health_token)
         return -1;
     }
     return rb_confirm(context);
+}
+int rb_guard_begin(rb_context_t *context, rb_scope_t scope, const char *plan_token,
+                   const char *health_token, int64_t deadline)
+{
+    rb_record_t record;
+    char id[RB_ID_SIZE];
+
+    if ((context == NULL) || !rb_network_plan_token_valid(plan_token) ||
+        !rb_network_plan_token_valid(health_token)) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (generate_id(id, sizeof(id)) != 0) return -1;
+    if (rb_prepare(context, id, scope, deadline) != 0) return -1;
+    if (rb_load_current(context, &record) != 0) return -1;
+    (void)snprintf(record.plan_token, sizeof(record.plan_token), "%s", plan_token);
+    (void)snprintf(record.health_token, sizeof(record.health_token), "%s", health_token);
+    return write_record(context, &record, "pending.record");
 }
 
 int rb_context_init(rb_context_t *context, const char *state_root,

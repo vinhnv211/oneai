@@ -250,6 +250,7 @@ static int write_plan_file(rb_context_t *context, const rb_network_plan_t *plan)
                       "state=%s\n"
                       "created_at=%lld\n"
                       "deadline=%lld\n"
+                      "health_token=%s\n"
                       "interface=%s\n"
                       "proto=%s\n"
                       "ipaddr=%s\n"
@@ -263,6 +264,7 @@ static int write_plan_file(rb_context_t *context, const rb_network_plan_t *plan)
                       rb_network_plan_state_name(plan->state),
                       (long long)plan->created_at,
                       (long long)plan->deadline,
+                      plan->health_token,
                       plan->request.interface,
                       plan->request.proto,
                       plan->request.ipaddr,
@@ -295,6 +297,7 @@ static int parse_plan_record(const char *text, rb_network_plan_t *plan)
     char state[24] = "";
     long long created_at = 0;
     long long deadline = 0;
+    char health_token[RB_NETWORK_PLAN_TOKEN_HEX_LEN + 1U] = "";
     char interface[64] = "";
     char proto[32] = "";
     char ipaddr[64] = "";
@@ -329,6 +332,8 @@ static int parse_plan_record(const char *text, rb_network_plan_t *plan)
             created_at = strtoll(equals + 1, NULL, 10);
         } else if (strcmp(line, "deadline") == 0) {
             deadline = strtoll(equals + 1, NULL, 10);
+        } else if (strcmp(line, "health_token") == 0) {
+            (void)snprintf(health_token, sizeof(health_token), "%s", equals + 1);
         } else if (strcmp(line, "interface") == 0) {
             (void)snprintf(interface, sizeof(interface), "%s", equals + 1);
         } else if (strcmp(line, "proto") == 0) {
@@ -352,7 +357,8 @@ static int parse_plan_record(const char *text, rb_network_plan_t *plan)
     if ((strcmp(scope, rb_network_plan_scope_name()) != 0) ||
         (strcmp(state, "unused") != 0 && strcmp(state, "consumed") != 0 &&
          strcmp(state, "expired") != 0) ||
-        (created_at <= 0) || (deadline <= 0)) {
+        (created_at <= 0) || (deadline <= 0) ||
+        !rb_network_plan_token_valid(health_token)) {
         errno = EINVAL;
         return -1;
     }
@@ -381,6 +387,7 @@ static int parse_plan_record(const char *text, rb_network_plan_t *plan)
     else if (strcmp(state, "consumed") == 0) plan->state = RB_NETWORK_PLAN_STATE_CONSUMED;
     else plan->state = RB_NETWORK_PLAN_STATE_EXPIRED;
     normalize_field(plan->request.interface, sizeof(plan->request.interface), interface);
+    normalize_field(plan->health_token, sizeof(plan->health_token), health_token);
     normalize_field(plan->request.proto, sizeof(plan->request.proto), proto);
     normalize_field(plan->request.ipaddr, sizeof(plan->request.ipaddr), ipaddr);
     normalize_field(plan->request.netmask, sizeof(plan->request.netmask), netmask);
@@ -483,8 +490,11 @@ int rb_network_plan_create_with_baseline_ttl(rb_context_t *context,
     if (random_bytes(random_bytes_buffer, sizeof(random_bytes_buffer)) != 0) return -1;
     if (clock_gettime(CLOCK_REALTIME, &now) != 0) return -1;
     hex_encode(random_bytes_buffer, sizeof(random_bytes_buffer), token, sizeof(token));
+    if (random_bytes(random_bytes_buffer, sizeof(random_bytes_buffer)) != 0) return -1;
     (void)memset(plan, 0, sizeof(*plan));
     (void)snprintf(plan->token, sizeof(plan->token), "%s", token);
+    hex_encode(random_bytes_buffer, sizeof(random_bytes_buffer), plan->health_token,
+               sizeof(plan->health_token));
     plan->scope = RB_SCOPE_NETWORK;
     plan->created_at = (int64_t)now.tv_sec;
     plan->deadline = plan->created_at + ttl_seconds;
@@ -614,4 +624,64 @@ const char *rb_network_plan_state_name(rb_network_plan_state_t state)
     };
     if ((unsigned int)state >= (sizeof(names) / sizeof(names[0]))) return "invalid";
     return names[(unsigned int)state];
+}
+
+
+
+int rb_plan_new_token(char *out, size_t out_size)
+{
+    unsigned char bytes[RB_NETWORK_PLAN_TOKEN_HEX_LEN / 2U];
+    if ((out == NULL) || (out_size < (RB_NETWORK_PLAN_TOKEN_HEX_LEN + 1U))) { errno = EINVAL; return -1; }
+    if (random_bytes(bytes, sizeof(bytes)) != 0) return -1;
+    hex_encode(bytes, sizeof(bytes), out, out_size);
+    return 0;
+}
+
+int rb_plan_write(rb_context_t *context, const char *token, const char *text, size_t length)
+{
+    char temporary[96];
+    int plans;
+    int result;
+    int saved;
+    if ((text == NULL) || !rb_network_plan_token_valid(token)) { errno = EINVAL; return -1; }
+    plans = open_plans(context);
+    if (plans < 0) return -1;
+    (void)snprintf(temporary, sizeof(temporary), "%s%s", RB_NETWORK_PLAN_TMP_PREFIX, token);
+    result = atomic_write_file(plans, temporary, token, text, length);
+    saved = errno;
+    (void)close(plans);
+    errno = saved;
+    return result;
+}
+
+int rb_plan_read(rb_context_t *context, const char *token, char *buffer, size_t size)
+{
+    int plans;
+    int descriptor;
+    int result;
+    if ((buffer == NULL) || !rb_network_plan_token_valid(token)) { errno = EINVAL; return -1; }
+    plans = open_plans(context);
+    if (plans < 0) return -1;
+    descriptor = openat(plans, token, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    (void)close(plans);
+    if (descriptor < 0) return -1;
+    result = read_file_all(descriptor, buffer, size);
+    (void)close(descriptor);
+    return result;
+}
+
+int rb_plan_remove(rb_context_t *context, const char *token)
+{
+    int plans;
+    int result;
+    int saved;
+    if (!rb_network_plan_token_valid(token)) { errno = EINVAL; return -1; }
+    plans = open_plans(context);
+    if (plans < 0) return -1;
+    result = unlinkat(plans, token, 0);
+    if (result == 0) result = fsync(plans);
+    saved = errno;
+    (void)close(plans);
+    errno = saved;
+    return result;
 }

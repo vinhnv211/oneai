@@ -1,4 +1,11 @@
 /build/
 /stage/
+/stage-*/
+/.agents/
+/.codex/
+/.aws/
 __pycache__/
 *.pyc
+.env
+.env.*
+!.env.example

@@ -54,7 +54,7 @@ int main(void)
 {
     fake_t fake = {0};
     mapping_case(RB_SCOPE_NETWORK, "network", "reload");
-    mapping_case(RB_SCOPE_WIRELESS, "network.wireless", "reconf");
+    fake = (fake_t){0}; CHECK(rb_native_apply_with_ops(RB_SCOPE_WIRELESS, &ops, &fake) != 0); CHECK(fake.object[0] == '\0');
     fake.connect_failure = 1; CHECK(rb_native_apply_with_ops(RB_SCOPE_NETWORK, &ops, &fake) != 0);
     fake = (fake_t){0}; fake.lookup_result = -1; CHECK(rb_native_apply_with_ops(RB_SCOPE_NETWORK, &ops, &fake) != 0); CHECK(fake.disconnects == 1U); CHECK(fake.method[0] == '\0');
     fake = (fake_t){0}; fake.invoke_result = -1; CHECK(rb_native_apply_with_ops(RB_SCOPE_NETWORK, &ops, &fake) != 0); CHECK(fake.disconnects == 1U);

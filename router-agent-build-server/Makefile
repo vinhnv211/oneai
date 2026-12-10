@@ -1,6 +1,7 @@
 PREFIX ?= /usr
 DESTDIR ?=
-OPENWRT_STAGING_ROOT ?= /opt/intership/toolchains/staging_dir
+#OPENWRT_STAGING_ROOT ?= /opt/intership/toolchains/staging_dir
+OPENWRT_STAGING_ROOT ?= $(HOME)/Documents 
 OPENWRT_TARGET_DIR ?= $(OPENWRT_STAGING_ROOT)/target-aarch64_cortex-a53_musl
 OPENWRT_TOOLCHAIN_DIR ?= $(OPENWRT_STAGING_ROOT)/toolchain-aarch64_cortex-a53_gcc-8.4.0_musl
 OPENWRT_CROSS_PREFIX ?= $(OPENWRT_TOOLCHAIN_DIR)/bin/aarch64-openwrt-linux-musl-
@@ -34,8 +35,8 @@ UCI_LIBS := -luci
 UBUS_LIBS := -lubus -lblobmsg_json -lubox
 JSON_LIBS := -ljson-c
 
-TOOL_NAMES := traffic_stats network_get network_list wifi_get route_info network_set_preview
-ROLLBACK_NAMES := rollback network_plan native_apply network_uci
+TOOL_NAMES := traffic_stats network_get network_list wifi_get route_info network_set_preview wifi_set
+ROLLBACK_NAMES := rollback network_plan native_apply network_uci wifi_backend wifi_uci wifi_plan
 COMMON_NAMES := tool_common validator
 TOOL_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(TOOL_NAMES)))
 ROLLBACK_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(ROLLBACK_NAMES)))
@@ -47,7 +48,7 @@ LIB_OBJECTS := $(TOOL_OBJECTS) $(ROLLBACK_OBJECTS) $(COMMON_OBJECTS)
 all: $(BUILD_DIR)/mcp_stdio_server $(BUILD_DIR)/runtime_probe $(BUILD_DIR)/rollback_guard
 
 test: all
-	HOST_CC="$(HOST_CC)" sh tests/test_tools.sh
+	HOST_CC="$(HOST_CC)" OPENWRT_TARGET_DIR="$(OPENWRT_TARGET_DIR)" sh tests/test_tools.sh
 
 run-mcp: $(BUILD_DIR)/mcp_stdio_server
 	./$<

@@ -5,6 +5,8 @@ PROJECT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 TEST_BUILD_DIR="$PROJECT_DIR/build/tests"
 FIXTURE="$PROJECT_DIR/tests/fixtures/proc_net_dev.txt"
 HOST_CC=${HOST_CC:-cc}
+OPENWRT_TARGET_DIR=${OPENWRT_TARGET_DIR:-/opt/intership/toolchains/staging_dir/target-aarch64_cortex-a53_musl}
+TARGET_LIB_DIR="$OPENWRT_TARGET_DIR/usr/lib"
 
 mkdir -p "$TEST_BUILD_DIR"
 
@@ -54,10 +56,10 @@ RUNTIME_ROOT="$TEST_BUILD_DIR/runtime-root"
 rm -rf "$RUNTIME_ROOT"
 cp -R "$PROJECT_DIR/tests/fixtures/runtime-root" "$RUNTIME_ROOT"
 mkdir -p "$RUNTIME_ROOT/lib" "$RUNTIME_ROOT/sbin" "$RUNTIME_ROOT/bin" "$RUNTIME_ROOT/etc/init.d"
-cp /opt/intership/toolchains/staging_dir/target-aarch64_cortex-a53_musl/usr/lib/libuci.so "$RUNTIME_ROOT/lib/libuci.so"
-cp /opt/intership/toolchains/staging_dir/target-aarch64_cortex-a53_musl/usr/lib/libubus.so.20210630 "$RUNTIME_ROOT/lib/libubus.so.20210630"
-cp /opt/intership/toolchains/staging_dir/target-aarch64_cortex-a53_musl/usr/lib/libubox.so.20210516 "$RUNTIME_ROOT/lib/libubox.so.20210516"
-cp /opt/intership/toolchains/staging_dir/target-aarch64_cortex-a53_musl/usr/lib/libblobmsg_json.so.20210516 "$RUNTIME_ROOT/lib/libblobmsg_json.so.20210516"
+cp "$TARGET_LIB_DIR"/libuci.so "$RUNTIME_ROOT/lib/libuci.so"
+cp "$TARGET_LIB_DIR"/libubus.so.20210630 "$RUNTIME_ROOT/lib/libubus.so.20210630"
+cp "$TARGET_LIB_DIR"/libubox.so.20210516 "$RUNTIME_ROOT/lib/libubox.so.20210516"
+cp "$TARGET_LIB_DIR"/libblobmsg_json.so.20210516 "$RUNTIME_ROOT/lib/libblobmsg_json.so.20210516"
 
 "$HOST_CC" -std=c11 -Os -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
     -fstack-protector-strong -D_FORTIFY_SOURCE=2 -DROUTER_AGENT_TEST_BACKEND \
@@ -76,6 +78,86 @@ cp /opt/intership/toolchains/staging_dir/target-aarch64_cortex-a53_musl/usr/lib/
     "$PROJECT_DIR/src/tools/common/validator.c" \
     "$PROJECT_DIR/src/tools/rollback/mock_apply.c" \
     -o "$TEST_BUILD_DIR/test_rollback"
+
+"$HOST_CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -I"$PROJECT_DIR/src/tools/rollback" \
+    "$PROJECT_DIR/tests/test_plan_store.c" \
+    "$PROJECT_DIR/src/tools/rollback/rollback.c" \
+    "$PROJECT_DIR/src/tools/rollback/network_plan.c" \
+    "$PROJECT_DIR/src/tools/common/validator.c" \
+    "$PROJECT_DIR/src/tools/rollback/mock_apply.c" \
+    -o "$TEST_BUILD_DIR/test_plan_store"
+
+"$HOST_CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -I"$PROJECT_DIR/src/tools/rollback" \
+    "$PROJECT_DIR/tests/test_guard_begin.c" \
+    "$PROJECT_DIR/src/tools/rollback/rollback.c" \
+    "$PROJECT_DIR/src/tools/rollback/network_plan.c" \
+    "$PROJECT_DIR/src/tools/common/validator.c" \
+    "$PROJECT_DIR/src/tools/rollback/mock_apply.c" \
+    -o "$TEST_BUILD_DIR/test_guard_begin"
+
+cp "$PROJECT_DIR/tests/fixtures/fake_wifi.sh" "$TEST_BUILD_DIR/fake_wifi"
+chmod 0755 "$TEST_BUILD_DIR/fake_wifi"
+"$HOST_CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -DRB_WIFI_BIN="\"$TEST_BUILD_DIR/fake_wifi\"" \
+    -I"$PROJECT_DIR/src/tools/rollback" \
+    "$PROJECT_DIR/tests/test_wifi_reload.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_backend.c" \
+    -o "$TEST_BUILD_DIR/test_wifi_reload"
+
+mkdir -p "$TEST_BUILD_DIR/hostapd"
+"$HOST_CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -DRB_HOSTAPD_CTRL_DIR="\"$TEST_BUILD_DIR/hostapd\"" \
+    -DRB_WIFI_CLIENT_DIR="\"$TEST_BUILD_DIR\"" \
+    -I"$PROJECT_DIR/src/tools/rollback" \
+    "$PROJECT_DIR/tests/test_wifi_backend.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_backend.c" \
+    -o "$TEST_BUILD_DIR/test_wifi_backend"
+
+"$HOST_CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 -DROUTER_AGENT_TEST_BACKEND \
+    -I"$PROJECT_DIR/src/tools/rollback" \
+    "$PROJECT_DIR/tests/test_wifi_uci.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_uci.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_backend.c" \
+    -o "$TEST_BUILD_DIR/test_wifi_uci"
+
+"$HOST_CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+    -I"$PROJECT_DIR/src/tools/rollback" \
+    "$PROJECT_DIR/tests/test_wifi_plan.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_plan.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_backend.c" \
+    "$PROJECT_DIR/src/tools/rollback/network_plan.c" \
+    "$PROJECT_DIR/src/tools/rollback/rollback.c" \
+    "$PROJECT_DIR/src/tools/common/validator.c" \
+    "$PROJECT_DIR/src/tools/rollback/mock_apply.c" \
+    -o "$TEST_BUILD_DIR/test_wifi_plan"
+
+
+WIFI_TEST_ROOT="$TEST_BUILD_DIR/wifi-set"
+rm -rf "$WIFI_TEST_ROOT"
+mkdir -p "$WIFI_TEST_ROOT/state" "$WIFI_TEST_ROOT/config"
+"$HOST_CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2 -DROUTER_AGENT_TEST_BACKEND \
+    -DROUTER_AGENT_TEST_STATE_ROOT="\"$WIFI_TEST_ROOT/state\"" \
+    -DROUTER_AGENT_TEST_CONFIG_ROOT="\"$WIFI_TEST_ROOT/config\"" \
+    -I"$PROJECT_DIR/src/tools" -I"$PROJECT_DIR/src/tools/rollback" -I"$PROJECT_DIR/src/tools/common" \
+    "$PROJECT_DIR/tests/test_wifi_set_host.c" \
+    "$PROJECT_DIR/src/tools/wifi_set.c" \
+    "$PROJECT_DIR/src/tools/common/tool_common.c" \
+    "$PROJECT_DIR/src/tools/common/validator.c" \
+    "$PROJECT_DIR/src/tools/rollback/rollback.c" \
+    "$PROJECT_DIR/src/tools/rollback/network_plan.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_plan.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_uci.c" \
+    "$PROJECT_DIR/src/tools/rollback/wifi_backend.c" \
+    -o "$TEST_BUILD_DIR/test_wifi_set_host"
 
 "$HOST_CC" -std=c11 -O0 -g -Wall -Wextra -Werror -Wformat=2 -Wshadow -Wconversion \
     -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
@@ -203,6 +285,13 @@ expect_error "$TEST_BUILD_DIR/runtime_probe" invalid_arguments extra
 
 "$TEST_BUILD_DIR/test_rollback"
 "$TEST_BUILD_DIR/test_guard_api"
+"$TEST_BUILD_DIR/test_plan_store"
+"$TEST_BUILD_DIR/test_guard_begin"
+"$TEST_BUILD_DIR/test_wifi_reload"
+"$TEST_BUILD_DIR/test_wifi_backend"
+"$TEST_BUILD_DIR/test_wifi_uci"
+"$TEST_BUILD_DIR/test_wifi_plan"
+"$TEST_BUILD_DIR/test_wifi_set_host"
 "$TEST_BUILD_DIR/test_native_apply"
 "$TEST_BUILD_DIR/test_network_transaction_runner"
 

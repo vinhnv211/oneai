@@ -28,7 +28,7 @@ hiện tại.
 
 ```text
 preview
-  → plan token có hạn
+  → plan token + health token có hạn
   → người dùng xác nhận
   → apply
   → router có thể mất kết nối
@@ -38,12 +38,15 @@ preview
 ```
 
 1. **Preview:** đọc cấu hình `lan` hiện tại qua `libuci`, kiểm tra input và tạo
-   plan token gắn với baseline. Preview không commit UCI và không reload mạng.
+   plan token cùng health token gắn với baseline. Preview không commit UCI và
+   không reload mạng. App giữ hai token, không đưa chúng cho model.
 2. **Apply:** chỉ nhận `plan_token` hợp lệ cùng `confirmed: true`. Agent kiểm
    tra plan, baseline và lock; sau đó tạo backup, arm rollback guard, commit
    cấu hình và gọi apply backend.
-3. **Health-confirm:** sau khi app kết nối lại và xác minh router hoạt động,
-   app gửi `health_token`. Guard đánh dấu giao dịch hoàn tất và dọn backup.
+3. **Health-confirm:** response apply có thể mất vì reload làm SSH cũ ngắt.
+   App vẫn dùng health token đã nhận ở preview để kết nối tới IP mới, xác minh
+   router hoạt động, rồi health-confirm. Guard đánh dấu giao dịch hoàn tất và
+   dọn backup.
 4. **Rollback:** nếu apply lỗi, deadline hết, process/board khởi động lại khi
    còn giao dịch pending, hoặc health-confirm sai/thiếu, guard phục hồi backup.
 
@@ -60,6 +63,8 @@ preview
 ## Rủi ro quản trị
 
 Đổi IP LAN, netmask hoặc chuyển static/DHCP có thể cắt kết nối SSH của app.
+Thiết bị Wi-Fi thường tự renew DHCP và giữ cùng SSID; chỉ khi không tự renew
+thì người dùng mới cần tắt/bật Wi-Fi hoặc kết nối lại SSID.
 Trước khi thử trên board thật, cần serial console hoặc đường quản trị dự phòng.
 Không dừng `rollback_guard` trong khi giao dịch đang pending.
 

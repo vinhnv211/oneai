@@ -15,6 +15,9 @@ int router_tool_route_info(const char *argument, char *output, size_t output_siz
 int router_tool_network_set_preview(const char *argument, char *output, size_t output_size);
 int router_tool_network_set_apply(const char *argument, char *output, size_t output_size);
 int router_tool_network_set_health_confirm(const char *argument, char *output, size_t output_size);
+int router_tool_wifi_set_preview(const char *argument, char *output, size_t output_size);
+int router_tool_wifi_set_apply(const char *argument, char *output, size_t output_size);
+int router_tool_wifi_set_health_confirm(const char *argument, char *output, size_t output_size);
 
 #ifdef ROUTER_AGENT_TEST_BACKEND
 #include "rollback/network_plan.h"

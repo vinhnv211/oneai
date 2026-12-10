@@ -1,49 +1,51 @@
-# OpenWrt Router Agent
+# Router Agent cho OpenWrt
 
-Router-side MCP agent and small C tools targeting OpenWrt 21.02-SNAPSHOT on
-`mediatek/mt7987` (`aarch64_cortex-a53`). The mobile application is explicitly
-outside this repository.
+Đây là MCP agent chạy trên router OpenWrt và bộ công cụ C nhỏ gọn cho mục tiêu
+`mediatek/mt7987` (`aarch64_cortex-a53`, musl). Ứng dụng Flutter/Android nằm
+ngoài repository này.
 
-## Current implementation phase
+## Chức năng hiện có
 
-The MCP server provides five read-only API handlers:
+MCP server cung cấp năm API chỉ đọc:
 
-- `traffic_stats <interface>` using `/proc/net/dev`
-- `network_get <interface>` using native `libuci`
-- `network_list` using native `libuci`
-- `wifi_get <section>` using native `libuci`, without exposing Wi-Fi secrets
-- `route_info` using native `libubus`
+- `traffic_stats <interface>`: đọc bộ đếm từ `/proc/net/dev`.
+- `network_get <interface>`: đọc cấu hình qua `libuci`.
+- `network_list`: liệt kê interface network qua `libuci`.
+- `wifi_get <section>`: đọc trường Wi-Fi không chứa secret qua `libuci`.
+- `route_info`: đọc route/interface runtime qua `libubus`.
 
-It also provides a restricted `network.lan` transaction protocol:
+Nó cũng có giao dịch giới hạn cho `network.lan`:
 
-- `network_set_preview` validates and diffs a static/DHCP change without
-  modifying UCI.
-- `network_set_apply` consumes the short-lived preview token after an explicit
-  confirmation from the app UI.
-- `network_set_health_confirm` accepts a separate short-lived health token
-  only after the app reconnects and verifies the router. If this never arrives,
-  the rollback guard restores the backup at its deadline.
+- `network_set_preview`: kiểm tra và tạo diff cho thay đổi static/DHCP, không
+  sửa UCI.
+- `network_set_apply`: dùng preview token sau khi người dùng xác nhận trong
+  UI. Khi địa chỉ LAN đổi, response SSH của apply có thể bị mất.
+- `network_set_health_confirm`: nhận health token riêng, đã trả cùng preview
+  và chỉ hợp lệ sau khi apply arm giao dịch. Vì token đã có trước apply, app có
+  thể reconnect/verify router dù response apply bị mất. Nếu không có
+  health-confirm trước deadline, rollback guard phục hồi backup.
 
-The Flutter client keeps apply disabled until reconnect and health-confirm are
-fully exercised end-to-end. The MCP runtime is the C `mcp_stdio_server`
-included in this repository.
+Flutter client chỉ bật apply sau khi luồng reconnect và health-confirm đã được
+kiểm thử end-to-end. MCP runtime là C binary `mcp_stdio_server` trong repo này.
 
-Phase 3.1 adds a read-only `runtime_probe` for collecting real-router dependency, UCI-file, ubus-signature, service-backend, and procd evidence. See `docs/runtime-capability.md` before running it.
+`runtime_probe` là tool chỉ đọc dùng để thu thập bằng chứng về dependency,
+file UCI, chữ ký ubus, backend service và procd trên router thật. Xem
+[`docs/runtime-capability.md`](docs/runtime-capability.md) trước khi dùng.
 
-## Build and test
+## Build và kiểm thử
 
 ```sh
 make
 make test
 ```
 
-Build products are placed in `build/`. Clean them with:
+Artifact được tạo trong `build/`. Dọn artifact bằng:
 
 ```sh
 make clean
 ```
 
-Source code lives under `src/`; `build/` contains generated artifacts only:
+Source nằm trong `src/`; `build/` chỉ chứa file sinh ra:
 
 ```text
 src/
@@ -55,7 +57,7 @@ src/
     └── *.c
 ```
 
-The checked build server SDK is used by default:
+Mặc định project dùng OpenWrt SDK trên build server:
 
 ```text
 Target:       aarch64-openwrt-linux-musl / Cortex-A53 / musl
@@ -63,31 +65,41 @@ Compiler:     /opt/intership/toolchains/staging_dir/toolchain-aarch64_cortex-a53
 Target SDK:   /opt/intership/toolchains/staging_dir/target-aarch64_cortex-a53_musl
 ```
 
-Override `OPENWRT_STAGING_ROOT`, `OPENWRT_TARGET_DIR`, or `OPENWRT_TOOLCHAIN_DIR` when the SDK is relocated. Tests use `HOST_CC` because their fixture executables run on the build server; production binaries always use the target compiler unless `CC` is explicitly overridden.
+Có thể override `OPENWRT_STAGING_ROOT`, `OPENWRT_TARGET_DIR` hoặc
+`OPENWRT_TOOLCHAIN_DIR` nếu SDK được chuyển chỗ. Test dùng `HOST_CC` vì fixture
+chạy trên build server; binary production luôn dùng target compiler trừ khi
+`CC` được override rõ ràng.
 
-Phase 2 policy is native `libuci` for network/Wi-Fi tools and native `libubus` for route information. CLI execution is not the normal backend. See `docs/security.md` and `docs/deployment.md`.
+Policy hiện tại dùng `libuci` C gốc cho network/Wi-Fi và `libubus` C gốc cho
+route/runtime; không dùng CLI làm backend thông thường. Xem
+[`docs/security.md`](docs/security.md) và [`docs/deployment.md`](docs/deployment.md).
 
-## Staged installation
+## Cài đặt staging
 
 ```sh
 make DESTDIR="$PWD/stage" install
-scp -r stage/usr root@ROUTER:/
+scp -O -r stage/usr root@ROUTER:/
 ```
 
-The current build installs `mcp_stdio_server` under
-`/usr/libexec/router-agent/`. The read, preview, apply and health-confirm
-handlers are linked into that server through `librouter_tools.a`; they are not
-installed or launched as separate executables. See `docs/protocol.md` for their
-schemas.
+Build hiện tại cài `mcp_stdio_server` tại `/usr/libexec/router-agent/`. Các
+handler read, preview, apply và health-confirm được link vào binary đó qua
+`librouter_tools.a`; chúng không phải executable riêng. Schema nằm trong
+[`docs/protocol.md`](docs/protocol.md).
 
-Install the independently supervised rollback guard and its procd init script
-with `make DESTDIR="$PWD/stage" install-rollback-guard`.
+Cài rollback guard độc lập và init script procd bằng:
 
-## Android end-to-end MCP test
+```sh
+make DESTDIR="$PWD/stage" install-rollback-guard
+```
 
-The Flutter client now starts `mcp_stdio_server` over the existing SSH
-connection and translates its MCP responses into the app's tool contract. For
-the build-server-to-board-to-Android test sequence, see
-[`docs/mcp-board-test.md`](docs/mcp-board-test.md). The app exposes only the
-five read tools and `network_set_preview` to the model; apply and health
-confirmation remain app-internal.
+## Kiểm thử Android end-to-end
+
+Flutter client chạy `mcp_stdio_server` qua SSH exec đang có và chuyển MCP
+response sang tool contract của app. Xem chuỗi build-server → board → Android
+tại [`docs/mcp-board-test.md`](docs/mcp-board-test.md).
+
+App chỉ expose năm tool đọc và `network_set_preview` cho model; apply và
+health-confirm là API nội bộ của app.
+
+Để xem chi tiết ánh xạ code, thời gian thực và recovery của luồng ghi, đọc
+[`docs/write-tool-flow.md`](docs/write-tool-flow.md).

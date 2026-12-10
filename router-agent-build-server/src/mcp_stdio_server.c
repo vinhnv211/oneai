@@ -21,7 +21,8 @@ typedef struct {
         TOOL_INPUT_STRING,
         TOOL_INPUT_NETWORK_PREVIEW,
         TOOL_INPUT_NETWORK_APPLY,
-        TOOL_INPUT_NETWORK_HEALTH_CONFIRM
+        TOOL_INPUT_NETWORK_HEALTH_CONFIRM,
+        TOOL_INPUT_WIFI_PREVIEW
     } input_kind;
 } tool_definition_t;
 
@@ -42,6 +43,9 @@ static const tool_definition_t tools[] = {
     {"network_set_preview", "Preview a validated network.lan change and return a short-lived plan token; does not apply the change.", NULL, router_tool_network_set_preview, TOOL_INPUT_NETWORK_PREVIEW},
     {"network_set_apply", "Apply a previously previewed network plan after explicit confirmation; may interrupt connectivity and is protected by rollback.", NULL, router_tool_network_set_apply, TOOL_INPUT_NETWORK_APPLY},
     {"network_set_health_confirm", "Finalize a pending network change after the app reconnects and verifies router health.", NULL, router_tool_network_set_health_confirm, TOOL_INPUT_NETWORK_HEALTH_CONFIRM},
+    {"wifi_set_preview", "Preview an SSID and/or password change for one Wi-Fi AP (rax0 or ra0) and return a short-lived plan token; does not apply the change and never echoes the password.", NULL, router_tool_wifi_set_preview, TOOL_INPUT_WIFI_PREVIEW},
+    {"wifi_set_apply", "Apply a previously previewed Wi-Fi plan after explicit confirmation; clients on that AP will disconnect, and the change is rolled back unless confirmed within 180 seconds.", NULL, router_tool_wifi_set_apply, TOOL_INPUT_NETWORK_APPLY},
+    {"wifi_set_health_confirm", "Finalize a pending Wi-Fi change after the app reconnects using the new SSID/password.", NULL, router_tool_wifi_set_health_confirm, TOOL_INPUT_NETWORK_HEALTH_CONFIRM},
 };
 
 #define TOOL_COUNT (sizeof(tools) / sizeof(tools[0]))
@@ -127,12 +131,13 @@ static bool read_tool_argument(const tool_definition_t *tool,
 
     if ((tool->input_kind == TOOL_INPUT_NETWORK_PREVIEW) ||
         (tool->input_kind == TOOL_INPUT_NETWORK_APPLY) ||
-        (tool->input_kind == TOOL_INPUT_NETWORK_HEALTH_CONFIRM)) {
+        (tool->input_kind == TOOL_INPUT_NETWORK_HEALTH_CONFIRM) ||
+        (tool->input_kind == TOOL_INPUT_WIFI_PREVIEW))  {
         if (json_object_get_type(arguments) != json_type_object) {
             *message = "Tool arguments must be an object.";
             return false;
         }
-        *argument = json_object_to_json_string_ext(arguments, JSON_C_TO_STRING_PLAIN);
+        *argument = json_object_to_json_string_ext(arguments, JSON_C_TO_STRING_PLAIN | JSON_C_TO_STRING_NOSLASHESCAPE);
         return *argument != NULL;
     }
     if (!object_has_only_argument(arguments, tool->argument_name)) {
@@ -292,6 +297,27 @@ static struct json_object *new_input_schema(const tool_definition_t *tool)
         json_object_object_add(token, "maxLength", json_object_new_int(64));
         json_object_object_add(properties, "health_token", token);
         json_object_array_add(required, json_object_new_string("health_token"));
+        json_object_object_add(schema, "required", required);
+    } else if (tool->input_kind == TOOL_INPUT_WIFI_PREVIEW) {
+        struct json_object *target = json_object_new_object();
+        struct json_object *targets = json_object_new_array();
+        struct json_object *ssid = json_object_new_object();
+        struct json_object *password = json_object_new_object();
+        struct json_object *required = json_object_new_array();
+        json_object_object_add(target, "type", json_object_new_string("string"));
+        json_object_array_add(targets, json_object_new_string("rax0"));
+        json_object_array_add(targets, json_object_new_string("ra0"));
+        json_object_object_add(target, "enum", targets);
+        json_object_object_add(ssid, "type", json_object_new_string("string"));
+        json_object_object_add(ssid, "minLength", json_object_new_int(1));
+        json_object_object_add(ssid, "maxLength", json_object_new_int(32));
+        json_object_object_add(password, "type", json_object_new_string("string"));
+        json_object_object_add(password, "minLength", json_object_new_int(8));
+        json_object_object_add(password, "maxLength", json_object_new_int(63));
+        json_object_object_add(properties, "target", target);
+        json_object_object_add(properties, "ssid", ssid);
+        json_object_object_add(properties, "password", password);
+        json_object_array_add(required, json_object_new_string("target"));
         json_object_object_add(schema, "required", required);
     } else if (tool->argument_name != NULL) {
         struct json_object *property = json_object_new_object();

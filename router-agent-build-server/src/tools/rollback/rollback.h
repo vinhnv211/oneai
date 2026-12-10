@@ -73,6 +73,10 @@ void rb_unlock(rb_context_t *context);
 int rb_guard_arm(rb_context_t *context, const char *plan_token, const void *request_payload);
 int rb_guard_status(rb_context_t *context, const char *plan_token, rb_record_t *out_record);
 int rb_guard_finalize(rb_context_t *context, const char *plan_token);
+/* Start a guarded transaction for any scope: back up the scope's config file and
+ * record plan/health tokens and the rollback deadline (state STAGED). */
+int rb_guard_begin(rb_context_t *context, rb_scope_t scope, const char *plan_token,
+                   const char *health_token, int64_t deadline);
 int rb_guard_set_health_token(rb_context_t *context, char *out_token,
                               size_t out_token_size);
 int rb_guard_finalize_health(rb_context_t *context, const char *health_token);
