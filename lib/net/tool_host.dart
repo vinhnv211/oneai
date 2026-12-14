@@ -8,6 +8,7 @@ import 'mcp_client.dart';
 import 'mcp_transport.dart';
 import 'network_apply_flow.dart';
 import 'openwrt_session.dart';
+import 'wifi_change_flow.dart';
 
 /// Nội dung người dùng được hỏi để duyệt.
 class ConfirmRequest {
@@ -34,6 +35,63 @@ class ConfirmRequest {
 
 typedef ConfirmCallback = Future<bool> Function(ConfirmRequest request);
 
+/// Ba tool agent cần có để app đổi Wi-Fi trọn vẹn. Thiếu một là không đưa
+/// `wifi_set_preview` cho model, vì app không tự áp dụng và xác nhận được.
+const Set<String> kWifiSetToolNames = {
+  'wifi_set_preview',
+  'wifi_set_apply',
+  'wifi_set_health_confirm',
+};
+
+/// Nội dung hộp thoại nhập Wi-Fi mới. Hộp thoại này đồng thời là bước xác
+/// nhận: bấm Áp dụng là đồng ý đổi.
+class WifiChangeRequest {
+  const WifiChangeRequest({
+    required this.deviceAlias,
+    required this.currentSsids,
+    this.suggestedSsid,
+    this.passwordRequested = false,
+  });
+
+  final String deviceAlias;
+
+  /// SSID hiện tại theo section (`rax0`, `ra0`), đọc từ router ngay trước khi
+  /// mở hộp thoại.
+  final Map<String, String> currentSsids;
+
+  /// Tên người dùng nói trong chat, chỉ để điền sẵn; người dùng vẫn sửa được.
+  final String? suggestedSsid;
+
+  /// Người dùng có nhắc tới mật khẩu hay không, để mở sẵn ô mật khẩu.
+  final bool passwordRequested;
+}
+
+/// Trả null khi người dùng hủy.
+typedef WifiChangeCallback =
+    Future<WifiChangeInput?> Function(WifiChangeRequest request);
+
+/// Nội dung hộp thoại chờ kết nối lại sau khi router đã áp dụng Wi-Fi mới.
+class WifiRejoinRequest {
+  const WifiRejoinRequest({
+    required this.deviceAlias,
+    required this.newSsid,
+    required this.passwordChanged,
+    required this.deadline,
+  });
+
+  final String deviceAlias;
+
+  /// Null khi chỉ đổi mật khẩu.
+  final String? newSsid;
+  final bool passwordChanged;
+
+  /// Sau thời điểm này router tự khôi phục Wi-Fi cũ.
+  final DateTime deadline;
+}
+
+/// Trả true khi người dùng xác nhận đã kết nối được bằng Wi-Fi mới.
+typedef WifiRejoinCallback = Future<bool> Function(WifiRejoinRequest request);
+
 /// Trạng thái dùng chung, có thể thay đổi, mà các tool mạng thao tác lên.
 ///
 /// Giữ kết nối SSH, client agent chạy trên đó, và callback hỏi người dùng
@@ -52,6 +110,14 @@ class ToolHost {
   /// Do màn hình chat gán; mặc định là từ chối, để không lệnh ghi nào lọt qua
   /// khi không có UI nào đang lắng nghe.
   ConfirmCallback confirm = (_) async => false;
+
+  /// Do màn hình chat gán. Mặc định là hủy, để không đổi Wi-Fi khi không có
+  /// hộp thoại nào hiện ra.
+  WifiChangeCallback askWifiChange = (_) async => null;
+
+  /// Do màn hình chat gán. Mặc định là "không kết nối được": không bao giờ tự
+  /// chốt thay đổi Wi-Fi khi không có ai xác nhận.
+  WifiRejoinCallback awaitWifiRejoin = (_) async => false;
 
   final bool networkApplyEnabled;
 
@@ -259,6 +325,171 @@ class ToolHost {
         if (DateTime.now().add(const Duration(seconds: 1)).isBefore(deadline)) {
           await Future<void>.delayed(const Duration(seconds: 1));
         }
+      }
+    }
+    return false;
+  }
+
+  /// Đổi tên và/hoặc mật khẩu Wi-Fi cả hai băng tần.
+  ///
+  /// Đọc SSID hiện tại, mở hộp thoại để người dùng tự nhập (mật khẩu chỉ đi
+  /// từ hộp thoại tới agent, không qua chat hay model), rồi preview, apply,
+  /// chờ người dùng kết nối lại và chốt rollback guard.
+  ///
+  /// Kết quả không chứa token hay mật khẩu.
+  Future<WifiChangeOutcome> changeWifi({
+    required DeviceStore deviceStore,
+    String? suggestedSsid,
+    bool passwordRequested = false,
+  }) async {
+    if (!networkApplyEnabled) {
+      return const WifiChangeOutcome(
+        status: 'apply_disabled',
+        message: 'Đổi Wi-Fi chưa được bật trong ứng dụng.',
+      );
+    }
+    if (_networkChangeInProgress) {
+      return const WifiChangeOutcome(
+        status: 'transaction_busy',
+        message: 'Một thay đổi mạng khác đang được xử lý.',
+      );
+    }
+
+    final session = _session;
+    final client = requireClient();
+    if (session == null || session.isClosed) {
+      throw OpenWrtException('Mất kết nối trước khi có thể đổi Wi-Fi.');
+    }
+    if (!deviceToolNames.containsAll(kWifiSetToolNames)) {
+      return const WifiChangeOutcome(
+        status: 'unsupported',
+        message: 'Router đang kết nối không hỗ trợ đổi Wi-Fi.',
+      );
+    }
+    final device = session.device;
+    final sshPassword = await deviceStore.passwordFor(device.id);
+    if (sshPassword == null || sshPassword.isEmpty) {
+      throw OpenWrtException('Thiết bị chưa có mật khẩu SSH được lưu.');
+    }
+
+    final current = <String, String>{};
+    for (final section in kWifiChangeSections) {
+      final wifi = await client.callTool('wifi_get', {'section': section});
+      current[section] = wifi['ssid']?.toString() ?? '';
+    }
+
+    final input = await askWifiChange(
+      WifiChangeRequest(
+        deviceAlias: deviceAlias,
+        currentSsids: current,
+        suggestedSsid: suggestedSsid,
+        passwordRequested: passwordRequested,
+      ),
+    );
+
+    _networkChangeInProgress = true;
+    try {
+      return await runApprovedWifiChange(
+        applyEnabled: networkApplyEnabled,
+        input: input,
+        preview: (arguments) => client.callTool('wifi_set_preview', arguments),
+        apply: (arguments) async {
+          try {
+            return await client.callTool('wifi_set_apply', arguments);
+          } on AgentProtocolException {
+            // Thiết bị đang dùng Wi-Fi của router bị rớt lúc reload, hoặc
+            // phản hồi quá chậm. Không biết apply đã chạy chưa: vẫn đi tiếp
+            // tới bước chờ kết nối lại; nếu không xác nhận được, guard tự
+            // rollback.
+            return null;
+          } on SSHSocketError {
+            return null;
+          }
+        },
+        awaitRejoin: ({required newSsid, required deadline}) =>
+            awaitWifiRejoin(
+              WifiRejoinRequest(
+                deviceAlias: deviceAlias,
+                newSsid: newSsid,
+                passwordChanged: input?.password != null,
+                deadline: deadline,
+              ),
+            ),
+        confirmHealth:
+            ({required healthToken, required expectedSsid, required deadline}) =>
+                _reconnectAndConfirmWifi(
+                  device: device,
+                  sshPassword: sshPassword,
+                  healthToken: healthToken,
+                  expectedSsid: expectedSsid,
+                  deadline: deadline,
+                ),
+      );
+    } finally {
+      _networkChangeInProgress = false;
+    }
+  }
+
+  /// Mở phiên mới tới đúng router (IP không đổi), kiểm tra cả hai băng đang
+  /// phát SSID mới, rồi chốt rollback guard.
+  Future<bool> _reconnectAndConfirmWifi({
+    required DeviceProfile device,
+    required String sshPassword,
+    required String healthToken,
+    required String? expectedSsid,
+    required DateTime deadline,
+  }) async {
+    // Phiên cũ có thể đã chết nếu máy này dùng Wi-Fi của router. Luôn mở phiên
+    // mới để chứng minh đường tới router đang thông sau khi đổi.
+    await disconnect();
+
+    while (DateTime.now().isBefore(deadline)) {
+      OpenWrtSession? replacement;
+      var confirmCalled = false;
+      try {
+        replacement = await OpenWrtSession.connect(
+          device,
+          sshPassword,
+          timeout: const Duration(seconds: 5),
+        );
+        final replacementClient = McpClient(
+          SshMcpTransport(replacement.client),
+        );
+        final server = await replacementClient.connect();
+        if (!server.toolNames.contains('wifi_set_health_confirm')) {
+          throw OpenWrtException('Agent không hỗ trợ xác nhận đổi Wi-Fi.');
+        }
+        if (expectedSsid != null) {
+          for (final section in kWifiChangeSections) {
+            final wifi = await replacementClient.callTool('wifi_get', {
+              'section': section,
+            });
+            if (wifi['ssid']?.toString() != expectedSsid) {
+              throw OpenWrtException('Router chưa dùng SSID mới ở $section.');
+            }
+          }
+        }
+        confirmCalled = true;
+        final confirmed = await replacementClient.callTool(
+          'wifi_set_health_confirm',
+          {'health_token': healthToken},
+        );
+        if (confirmed['status']?.toString() != 'confirmed') {
+          throw OpenWrtException('Agent không xác nhận đổi Wi-Fi.');
+        }
+        await adopt(replacement, replacementClient);
+        replacement = null; // ToolHost giữ phiên này từ đây.
+        return true;
+      } on AgentErrorException {
+        await replacement?.close();
+        // Router đã trả lời và từ chối xác nhận (hết hạn, sai token, không còn
+        // giao dịch chờ): thử lại cũng vô ích.
+        if (confirmCalled) return false;
+      } catch (_) {
+        await replacement?.close();
+      }
+      if (DateTime.now().add(const Duration(seconds: 1)).isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(seconds: 1));
       }
     }
     return false;

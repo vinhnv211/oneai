@@ -78,5 +78,4 @@ void main() {
       expect(kWanProtocols, ['dhcp', 'static', 'pppoe', 'none']);
     });
   });
-
 }

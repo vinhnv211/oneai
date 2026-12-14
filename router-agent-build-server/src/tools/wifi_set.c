@@ -1,7 +1,4 @@
 #define _POSIX_C_SOURCE 200809L
-/* wifi_set_preview / wifi_set_apply / wifi_set_health_confirm for rax0, ra0, or
- * "all" (both, same SSID/password, one guarded transaction).
- * The password never appears in a response, an error or a log. */
 #include "common/tool_common.h"
 #include "router_tool_api.h"
 #include "rollback/rollback.h"

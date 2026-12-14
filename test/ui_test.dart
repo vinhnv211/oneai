@@ -20,7 +20,9 @@ void main() {
 
   Future<void> render(WidgetTester tester, StoredMessage value) async {
     await tester.pumpWidget(
-      MaterialApp(home: Scaffold(body: MessageBubble(message: value))),
+      MaterialApp(
+        home: Scaffold(body: MessageBubble(message: value)),
+      ),
     );
     await tester.pumpAndSettle();
   }

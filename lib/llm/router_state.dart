@@ -28,8 +28,7 @@ Map<String, Object?> routerStateFor({
   required Set<String> deviceToolNames,
   required bool networkApplyEnabled,
 }) {
-  final available = deviceToolNames.intersection(kLlmRouterToolNames).toList()
-    ..sort();
+  final available = llmRouterToolsFor(deviceToolNames).toList()..sort();
 
   return {
     'saved_device_aliases': aliases,

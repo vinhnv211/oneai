@@ -12,9 +12,8 @@ import 'package:sqflite/sqflite.dart';
 /// test sẽ hỏng to thay vì âm thầm dựa vào một stub biết trả lời.
 class _UnusableDatabase implements Database {
   @override
-  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(
-    'Dựng định nghĩa tool không được chạm database.',
-  );
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw UnsupportedError('Dựng định nghĩa tool không được chạm database.');
 }
 
 /// Đúng catalogue app đưa ra, dựng được mà không cần plugin nền tảng nào.
@@ -30,8 +29,6 @@ Set<String> namesOf(Iterable<ToolDefinition> tools) =>
 
 /// Các từ snake_case trong [text] — dạng của một tên tool khi nó xuất hiện
 /// giữa câu tiếng Việt, vốn không dùng dấu gạch dưới.
-Set<String> toolNamesMentionedIn(String text) =>
-    RegExp(r'\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b')
-        .allMatches(text)
-        .map((match) => match[0]!)
-        .toSet();
+Set<String> toolNamesMentionedIn(String text) => RegExp(
+  r'\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b',
+).allMatches(text).map((match) => match[0]!).toSet();

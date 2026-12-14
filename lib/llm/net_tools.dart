@@ -29,6 +29,7 @@ List<ToolDefinition> buildNetworkTools(DeviceStore store, ToolHost host) => [
   _routeInfo(host),
   _trafficStats(host),
   _networkSetPreview(store, host),
+  _wifiSetPreview(store, host),
 ];
 
 /// Những tool router duy nhất được phép lộ ra cho LLM.
@@ -45,7 +46,17 @@ const Set<String> kLlmRouterToolNames = {
   // Thao tác đổi mạng duy nhất model xin được. Handler của nó tạo bản xem
   // trước rồi mở hộp thoại xác nhận của hệ thống.
   'network_set_preview',
+  //Đổi Wi-Fi: handler mở hộp thoại để người dùng tự nhập, model không bao
+  // giờ thấy mật khẩu
+  'wifi_set_preview',
 };
+Set<String> llmRouterToolsFor(Set<String> deviceToolNames) {
+  final offered = kLlmRouterToolNames.intersection(deviceToolNames);
+  if (!deviceToolNames.containsAll(kWifiSetToolNames)) {
+    offered.remove('wifi_set_preview');
+  }
+  return offered;
+}
 
 /// Tên cũ của [kLlmRouterToolNames], giữ lại cho các test capability.
 ///
@@ -72,7 +83,7 @@ List<ToolDefinition> toolsFor(
   final local = catalogue.where((t) => !kLlmRouterToolNames.contains(t.name));
   final remote = negotiateTools(
     catalogue.where((t) => kLlmRouterToolNames.contains(t.name)).toList(),
-    deviceToolNames,
+    llmRouterToolsFor(deviceToolNames),
   );
   return [...local, ...remote];
 }
@@ -94,7 +105,7 @@ const String kDefaultTrafficInterface = 'br-lan';
 /// — còn enum thành ràng buộc grammar GBNF mà sampler không thoát ra được.
 ///
 /// Luôn đọc AP đang bật thay vì radio hoặc interface client/đang tắt.
-const List<String> kWifiSections = [kDefaultWifiSection];
+const List<String> kWifiSections = [kDefaultWifiSection, 'rax0'];
 
 const List<String> kNetworkInterfaces = ['lan', 'wan', 'loopback'];
 
@@ -160,8 +171,8 @@ ToolDefinition _connectDevice(
     // `tools/list` là báo cáo capability của router, không phải catalogue của
     // app. Chỉ lấy phần giao: router mới có thể khai tên mà bản build này chưa
     // có schema hay handler an toàn.
-    final supported = kLlmRouterToolNames.intersection(server.toolNames);
-    final missing = kLlmRouterToolNames.difference(server.toolNames);
+    final supported = llmRouterToolsFor(server.toolNames);
+    final missing = kLlmRouterToolNames.difference(supported);
     return {
       'connected': true,
       'device': alias,
@@ -370,6 +381,45 @@ ToolDefinition _networkSetPreview(
     }
   },
 );
+
+/// Đổi tên và/hoặc mật khẩu Wi-Fi cả hai băng tần.
+///
+/// Cố ý không có tham số mật khẩu: model chỉ xin mở hộp thoại, người dùng tự
+/// nhập mật khẩu trong đó. `wifi_set_apply` và `wifi_set_health_confirm` không
+/// có ToolDefinition, nên model không tự áp dụng được.
+ToolDefinition _wifiSetPreview(DeviceStore store, ToolHost host) =>
+    ToolDefinition(
+      name: 'wifi_set_preview',
+      description:
+          'Đổi tên Wi-Fi (SSID) và/hoặc mật khẩu Wi-Fi của router, cho cả hai '
+          'băng tần 2.4 GHz và 5 GHz. Ứng dụng mở hộp thoại để người dùng tự '
+          'nhập và xác nhận. Không bao giờ hỏi, nhận hay nhắc lại mật khẩu.',
+      parameters: [
+        ToolParam.string(
+          'ssid',
+          description:
+              'Tên Wi-Fi mới nếu người dùng đã nói; bỏ trống nếu chưa.',
+        ),
+        ToolParam.boolean(
+          'change_password',
+          description: 'true nếu người dùng muốn đổi mật khẩu Wi-Fi.',
+        ),
+      ],
+      handler: (params) async {
+        final ssid = params.getString('ssid')?.trim() ?? '';
+        try {
+          final outcome = await host.changeWifi(
+            deviceStore: store,
+            // Chỉ để điền sẵn; tên sai luật thì bỏ, người dùng tự gõ lại.
+            suggestedSsid: wifiSsidProblem(ssid) == null ? ssid : null,
+            passwordRequested: params.getBool('change_password') ?? false,
+          );
+          return outcome.toModelJson();
+        } on AgentErrorException catch (error) {
+          return explainAgentError(error, null);
+        }
+      },
+    );
 
 void _validateLanChange({
   required String interface,

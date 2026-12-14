@@ -86,7 +86,10 @@ void main() {
     });
 
     test('offers every read tool a fully capable device declares', () {
-      final offered = toolsFor(realCatalogue(), kReadToolNames);
+      final offered = toolsFor(
+        realCatalogue(),
+        kReadToolNames.union(kWifiSetToolNames),
+      );
 
       expect(namesOf(offered), namesOf(realCatalogue()));
       expect(namesOf(offered), contains('network_list'));

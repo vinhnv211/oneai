@@ -27,7 +27,8 @@ const String kSystemPrompt =
     'nói “đang kiểm tra”, “để tôi xem” hoặc hướng dẫn người dùng tự gọi công cụ.\n'
     '4. Hỏi router có những interface nào hoặc cần chọn interface trước khi '
     'đọc/sửa thì gọi network_list. Hỏi LAN, WAN, IP hay cấu hình mạng thì '
-    'gọi network_get. Hỏi Wi-Fi thì gọi wifi_get; không đọc hoặc đoán mật khẩu. '
+    'gọi network_get. Hỏi Wi-Fi thì gọi wifi_get (ra0 là 5 GHz, rax0 là '
+    '2.4 GHz); không đọc hoặc đoán mật khẩu. '
     'Hỏi đường ra Internet thì gọi route_info. Hỏi lưu lượng thì gọi '
     'traffic_stats.\n'
     '5. Nếu thiếu thông tin bắt buộc để đổi cấu hình, chỉ hỏi một câu ngắn, rõ ràng.\n'
@@ -52,7 +53,13 @@ const String kSystemPrompt =
     '10. Khi người dùng chỉ yêu cầu kết nối router, sau connect_device phải '
     'chỉ trả lời theo đúng kết quả tool trả về; không gọi thêm tool đọc cấu '
     'hình trong cùng lượt. Chỉ xác nhận kết nối khi connected là true. Nếu '
-    'tool trả lỗi, báo đúng lỗi đó, không nói đã kết nối.';
+    'tool trả lỗi, báo đúng lỗi đó, không nói đã kết nối.\n'
+    'ĐỔI WI-FI:\n'
+    '11. Khi người dùng muốn đổi tên Wi-Fi (SSID) hoặc mật khẩu Wi-Fi, gọi '
+    'ngay wifi_set_preview trong cùng lượt: điền tên mới nếu người dùng đã '
+    'nói, và bật đổi mật khẩu nếu họ nhắc tới mật khẩu. Ứng dụng '
+    'tự mở hộp thoại để người dùng nhập và xác nhận. KHÔNG hỏi, nhắc lại hay '
+    'viết mật khẩu Wi-Fi trong chat.';
 
 final RegExp _staticLanCommand = RegExp(
   r'(?:thành|thanh)\s+((?:\d{1,3}\.){3}\d{1,3}).*?'
@@ -126,6 +133,94 @@ String? staticLanPreviewClarification(String prompt) {
         '255.255.255.0. Router chưa thay đổi cấu hình.';
   }
   return null;
+}
+
+/// Yêu cầu đổi Wi-Fi bóc được từ câu người dùng. Không bao giờ chứa mật
+/// khẩu: mật khẩu chỉ được nhập trong hộp thoại.
+class WifiChangeCommand {
+  const WifiChangeCommand({this.ssid, required this.changePassword});
+
+  /// Tên mới người dùng nói trong câu, chỉ để điền sẵn vào hộp thoại.
+  final String? ssid;
+
+  /// Người dùng có nhắc tới mật khẩu hay không.
+  final bool changePassword;
+
+  Map<String, dynamic> toToolArguments() => {
+    'ssid': ?ssid,
+    'change_password': changePassword,
+  };
+}
+
+final RegExp _wordSplit = RegExp(r'[\s,.!?:;]+');
+const Set<String> _changeWords = {'đổi', 'doi', 'sửa', 'sua'};
+const List<String> _changePhrases = [
+  'thay đổi',
+  'thay doi',
+  'đặt lại',
+  'dat lai',
+];
+const List<String> _wifiWords = [
+  'wifi',
+  'wi-fi',
+  'ssid',
+  'tên mạng',
+  'ten mang',
+];
+const List<String> _passwordWords = [
+  'mật khẩu',
+  'mat khau',
+  'password',
+  'pass',
+];
+
+/// Bắt tên mới sau "tên wifi thành …", "ssid mới là …". Chạy trên câu gốc
+/// (không hạ chữ thường) để giữ nguyên hoa/thường của tên.
+final RegExp _newSsid = RegExp(
+  r'(?:ssid|tên|ten)(?:\s+(?:wifi|wi-fi|mạng|mang))?(?:\s+(?:mới|moi))?'
+  r'\s*(?:thành|thanh|là|la|=)\s*"?([^\s",]+)"?',
+  caseSensitive: false,
+  unicode: true,
+);
+
+/// Bóc yêu cầu đổi Wi-Fi rõ ràng, để mở thẳng hộp thoại mà không cần model.
+///
+/// Cần cả động từ đổi và từ chỉ Wi-Fi; câu hỏi đọc như "wifi tên gì" trả
+/// null và đi qua model như bình thường. Mật khẩu gõ trong câu bị bỏ qua.
+WifiChangeCommand? parseWifiChangeCommand(String prompt) {
+  final value = prompt.toLowerCase();
+  final words = value.split(_wordSplit);
+  final wantsChange =
+      words.any(_changeWords.contains) || _changePhrases.any(value.contains);
+  if (!wantsChange || !_wifiWords.any(value.contains)) return null;
+
+  return WifiChangeCommand(
+    ssid: _newSsid.firstMatch(prompt)?.group(1),
+    changePassword: _passwordWords.any(value.contains),
+  );
+}
+
+/// Câu trả lời cuối cho một lượt đổi Wi-Fi, do app quyết định từ kết quả tool
+/// chứ không để model tự thuật lại.
+String wifiChangeCompletionText(String result, {required bool failed}) {
+  if (!failed) {
+    try {
+      final decoded = jsonDecode(result);
+      if (decoded is Map) {
+        // `message` do chính app viết (WifiChangeOutcome), không phải model.
+        final message = decoded['message']?.toString();
+        if (decoded['status'] != null && message != null) return message;
+        if (decoded['error'] != null) {
+          return 'Không đổi được Wi-Fi (${decoded['error']}); Wi-Fi không '
+              'thay đổi.';
+        }
+      }
+    } on FormatException {
+      // Rơi xuống câu không xác minh được bên dưới.
+    }
+  }
+  return 'Không xác minh được kết quả đổi Wi-Fi. Nếu router đã áp dụng mà '
+      'không được xác nhận, nó sẽ tự khôi phục Wi-Fi cũ sau khoảng 3 phút.';
 }
 
 /// Tin nhắn chat không bao giờ là xác nhận cho một giao dịch mạng. Chỉ hộp
@@ -316,28 +411,20 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _runDirectStaticLanPreview(StaticLanCommand command) async {
-    final previewTools = tools
-        .where((tool) => tool.name == 'network_set_preview')
-        .toList(growable: false);
-    if (previewTools.isEmpty) {
-      await database.insertMessage(
-        conversationId: conversationId,
-        kind: StoredMessageKind.assistant,
-        content: 'Ứng dụng chưa có chức năng xem trước đổi IP LAN.',
-      );
+  /// Gọi thẳng một tool của app (không qua model), lưu lời gọi, kết quả và
+  /// câu trả lời do app sinh. Dùng cho các thay đổi cấu hình mà câu lệnh đã rõ.
+  Future<void> _runDirectTool({
+    required String name,
+    required Map<String, dynamic> arguments,
+    required String Function(String result, bool failed) completion,
+  }) async {
+    final tool = tools.where((t) => t.name == name).firstOrNull;
+    if (tool == null) {
+      await _insertAppResponse('Ứng dụng chưa có chức năng $name.');
       return;
     }
 
-    const id = 'direct_network_set_preview';
-    const name = 'network_set_preview';
-    final arguments = <String, dynamic>{
-      'interface': 'lan',
-      'proto': 'static',
-      'ipaddr': command.ipaddr,
-      'netmask': command.netmask,
-      'gateway': '',
-    };
+    final id = 'direct_$name';
     _activeToolLog.add('Đang gọi $name…');
     await database.insertMessage(
       conversationId: conversationId,
@@ -352,7 +439,7 @@ class ChatController extends ChangeNotifier {
     String result;
     var failed = false;
     try {
-      result = jsonEncode(await previewTools.first.invoke(arguments));
+      result = jsonEncode(await tool.invoke(arguments));
     } catch (error) {
       failed = true;
       result = jsonEncode({'error': error.toString()});
@@ -365,18 +452,26 @@ class ChatController extends ChangeNotifier {
       toolName: name,
       toolCallId: id,
     );
-    await database.insertMessage(
-      conversationId: conversationId,
-      kind: StoredMessageKind.assistant,
-      content: failed
-          ? lanChangeUnverifiedText()
-          : lanChangeCompletionText(
-              previewAttempted: true,
-              status: _toolStatus(result),
-            ),
-    );
-    notifyListeners();
+    await _insertAppResponse(completion(result, failed));
   }
+
+  Future<void> _runDirectStaticLanPreview(StaticLanCommand command) =>
+      _runDirectTool(
+        name: 'network_set_preview',
+        arguments: {
+          'interface': 'lan',
+          'proto': 'static',
+          'ipaddr': command.ipaddr,
+          'netmask': command.netmask,
+          'gateway': '',
+        },
+        completion: (result, failed) => failed
+            ? lanChangeUnverifiedText()
+            : lanChangeCompletionText(
+                previewAttempted: true,
+                status: _toolStatus(result),
+              ),
+      );
 
   Future<void> _insertAppResponse(String content) async {
     await database.insertMessage(
@@ -395,6 +490,8 @@ class ChatController extends ChangeNotifier {
     var previewAttempted = false;
     String? lanChangeStatus;
     String? connectionResult;
+    String? wifiChangeResult;
+    var wifiChangeFailed = false;
 
     // Mọi lần từ chối đều nói rõ lý do. Trả về im lặng ở đây từng tốn cả buổi
     // debug: khoá engine bị kẹt trông y hệt app phớt lờ thao tác chạm.
@@ -448,9 +545,7 @@ class ChatController extends ChangeNotifier {
         await _insertAppResponse(
           supportedToolsCompletionText(
             deviceAlias: toolHost.deviceAlias,
-            toolNames: toolHost.deviceToolNames.intersection(
-              kLlmRouterToolNames,
-            ),
+            toolNames: llmRouterToolsFor(toolHost.deviceToolNames),
           ),
         );
         return;
@@ -480,6 +575,28 @@ class ChatController extends ChangeNotifier {
           return;
         }
         await _runDirectStaticLanPreview(directLanCommand);
+        return;
+      }
+
+      // Đổi Wi-Fi cũng không trông chờ model: câu lệnh rõ là mở thẳng hộp
+      // thoại. Mật khẩu không bao giờ được bóc từ câu chat.
+      final wifiCommand = parseWifiChangeCommand(trimmed);
+      if (wifiCommand != null) {
+        if (!llmRouterToolsFor(
+          toolHost.deviceToolNames,
+        ).contains('wifi_set_preview')) {
+          await _insertAppResponse(
+            'Chưa kết nối router, hoặc router không hỗ trợ đổi Wi-Fi; Wi-Fi '
+            'không thay đổi.',
+          );
+          return;
+        }
+        await _runDirectTool(
+          name: 'wifi_set_preview',
+          arguments: wifiCommand.toToolArguments(),
+          completion: (result, failed) =>
+              wifiChangeCompletionText(result, failed: failed),
+        );
         return;
       }
 
@@ -549,6 +666,10 @@ class ChatController extends ChangeNotifier {
             if (name == 'connect_device') {
               connectionResult = result;
             }
+            if (name == 'wifi_set_preview') {
+              wifiChangeResult = result;
+              wifiChangeFailed = failed;
+            }
             _activeToolLog.add(failed ? '$name: lỗi' : '$name: xong');
             await database.insertMessage(
               conversationId: conversationId,
@@ -581,6 +702,11 @@ class ChatController extends ChangeNotifier {
                           status: lanChangeStatus,
                         )
                       : '')
+                : isFinal && wifiChangeResult != null
+                ? wifiChangeCompletionText(
+                    wifiChangeResult,
+                    failed: wifiChangeFailed,
+                  )
                 : isFinal && connectionResult != null
                 ? connectionCompletionText(connectionResult)
                 : text;

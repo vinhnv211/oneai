@@ -10,6 +10,8 @@ import '../net/tool_host.dart';
 import 'app_theme.dart';
 import 'confirm_dialog.dart';
 import 'message_bubble.dart';
+import 'wifi_change_dialog.dart';
+import 'wifi_rejoin_dialog.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
@@ -60,6 +62,15 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return false;
       return showToolConfirmDialog(context, request);
     };
+    // `wifi_set_preview` gọi hai hàm này: nhập Wi-Fi mới, rồi chờ kết nối lại.
+    widget.toolHost.askWifiChange = (request) async {
+      if (!mounted) return null;
+      return showWifiChangeDialog(context, request);
+    };
+    widget.toolHost.awaitWifiRejoin = (request) async {
+      if (!mounted) return false;
+      return showWifiRejoinDialog(context, request);
+    };
   }
 
   void _onLlmChanged() {
@@ -88,6 +99,8 @@ class _ChatScreenState extends State<ChatScreen> {
     // Rời màn hình không được để lại callback cũ có thể duyệt một thay đổi
     // khi không có hộp thoại nào hiện ra.
     widget.toolHost.confirm = (_) async => false;
+    widget.toolHost.askWifiChange = (_) async => null;
+    widget.toolHost.awaitWifiRejoin = (_) async => false;
     widget.llm.removeListener(_onLlmChanged);
     _controller.removeListener(_onControllerChanged);
     _controller.dispose();
@@ -290,11 +303,7 @@ class _ChatEmptyState extends StatelessWidget {
                           style: Theme.of(context).textTheme.bodyMedium,
                         ),
                       ),
-                      Icon(
-                        Icons.north_west,
-                        size: 15,
-                        color: scheme.outline,
-                      ),
+                      Icon(Icons.north_west, size: 15, color: scheme.outline),
                     ],
                   ),
                 ),
@@ -402,9 +411,9 @@ class _ThinkingRowState extends State<_ThinkingRow>
           const SizedBox(width: 8),
           Text(
             'Đang trả lời…',
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
+            style: Theme.of(
+              context,
+            ).textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
         ],
       ),
@@ -502,21 +511,15 @@ class _Composer extends StatelessWidget {
                       vertical: 13,
                     ),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        AppTheme.radiusLarge,
-                      ),
+                      borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
                       borderSide: BorderSide.none,
                     ),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        AppTheme.radiusLarge,
-                      ),
+                      borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
                       borderSide: BorderSide.none,
                     ),
                     focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(
-                        AppTheme.radiusLarge,
-                      ),
+                      borderRadius: BorderRadius.circular(AppTheme.radiusLarge),
                       borderSide: BorderSide(color: scheme.primary, width: 1.5),
                     ),
                   ),

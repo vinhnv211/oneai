@@ -136,6 +136,41 @@ void validateSsid(String ssid) {
   }
 }
 
+/// Bản sao luật `safe_text` của agent (`wifi_backend.c`): chỉ ASCII in được
+/// (0x20–0x7E) và không có `"`, `$`, `` ` ``, `\`. Agent sẽ từ chối mọi giá trị
+/// khác, nên kiểm ở đây để hộp thoại báo lỗi ngay khi đang gõ.
+bool isAgentSafeWifiText(String value) {
+  for (final unit in value.codeUnits) {
+    if (unit < 0x20 || unit > 0x7e) return false;
+    if (unit == 0x22 || unit == 0x24 || unit == 0x60 || unit == 0x5c) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const String kWifiForbiddenCharsHint =
+    'Chỉ dùng chữ không dấu, số, khoảng trắng và ký hiệu thường; '
+    'không dùng " \$ ` \\';
+
+/// Lỗi của SSID mới theo luật agent, hoặc null nếu hợp lệ.
+String? wifiSsidProblem(String ssid) {
+  if (ssid.isEmpty || ssid.length > 32) return 'Tên Wi-Fi phải dài 1–32 ký tự.';
+  if (!isAgentSafeWifiText(ssid)) return kWifiForbiddenCharsHint;
+  return null;
+}
+
+/// Lỗi của mật khẩu Wi-Fi mới theo luật agent, hoặc null nếu hợp lệ.
+///
+/// Thông báo không bao giờ chứa chính mật khẩu.
+String? wifiPasswordProblem(String password) {
+  if (password.length < 8 || password.length > 63) {
+    return 'Mật khẩu phải dài 8–63 ký tự.';
+  }
+  if (!isAgentSafeWifiText(password)) return kWifiForbiddenCharsHint;
+  return null;
+}
+
 void validateVlanId(int vlanId) {
   if (vlanId < 1 || vlanId > 4094) {
     throw UciValidationException('VLAN ID phải nằm trong khoảng 1–4094.');

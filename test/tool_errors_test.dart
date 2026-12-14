@@ -40,7 +40,10 @@ void main() {
       // Các giá trị vẫn là tên hợp lệ, và đó đúng là lý do để chúng lại
       // is a trap: a list of alternatives beside "đừng gọi lại" reads as an
       // thành lời mời, mà với model nhỏ thì dữ liệu thắng lời văn.
-      expect(explain(kUnsupportedToolCode).containsKey('valid_values'), isFalse);
+      expect(
+        explain(kUnsupportedToolCode).containsKey('valid_values'),
+        isFalse,
+      );
     });
   });
 
