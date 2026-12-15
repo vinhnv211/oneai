@@ -600,12 +600,32 @@ class ChatController extends ChangeNotifier {
         return;
       }
 
+      // [perf] Đo thời gian từng chặng của lượt chat (tạm thời, để tìm chỗ chậm).
+      final perf = Stopwatch()..start();
+      var modelRound = 1;
+      var awaitingModel = true;
+      var lastMs = 0;
+      void mark(String label) {
+        final now = perf.elapsedMilliseconds;
+        final total = '$now'.padLeft(6);
+        final step = '+${now - lastMs}'.padLeft(7);
+        debugPrint('[perf] $total ms  ($step ms)  $label');
+        lastMs = now;
+      }
+      void markModelOutput() {
+        if (!awaitingModel) return;
+        awaitingModel = false;
+        mark('model ra kết quả đầu tiên (vòng $modelRound)');
+      }
+
       // Engine không nhớ gì giữa các lượt: dựng lại prompt từ lịch sử đã lưu.
       final window = await database.recentMessages(conversationId);
+      mark('đọc lịch sử xong (${window.length} tin)');
       final routerState = await buildRouterState(
         deviceStore: deviceStore,
         toolHost: toolHost,
       );
+      mark('router state xong');
       final replayed = <LlamaChatMessage>[
         LlamaChatMessage.fromText(
           role: LlamaChatRole.system,
@@ -630,6 +650,7 @@ class ChatController extends ChangeNotifier {
       )) {
         switch (event) {
           case TextDelta(:final text):
+            markModelOutput();
             // Tóm tắt đổi LAN lấy từ kết quả do app sở hữu bên dưới. Không
             // bao giờ stream lời model nói trước khi có kết quả đó.
             if (!requiresLanPreview) {
@@ -642,6 +663,8 @@ class ChatController extends ChangeNotifier {
             break;
 
           case ToolCallRequested(:final id, :final name, :final arguments):
+            markModelOutput();
+            mark('gọi tool $name');
             _activeToolLog.add('Đang gọi $name…');
             await database.insertMessage(
               conversationId: conversationId,
@@ -659,6 +682,9 @@ class ChatController extends ChangeNotifier {
             :final result,
             :final failed,
           ):
+            mark('tool $name xong${failed ? ' (lỗi)' : ''}');
+            modelRound++;
+            awaitingModel = true;
             if (requiresLanPreview && name == 'network_set_preview') {
               previewAttempted = true;
               lanChangeStatus = failed ? null : _toolStatus(result);
@@ -691,6 +717,8 @@ class ChatController extends ChangeNotifier {
             :final reasoning,
             :final isFinal,
           ):
+            markModelOutput();
+            mark('model nói xong (vòng $modelRound, isFinal=$isFinal)');
             _streamingText = '';
             // Văn bản đi kèm tool call chỉ là lời dạo đầu. Với luồng đổi LAN
             // được bảo vệ thì bỏ hẳn, và chỉ lưu trạng thái suy ra từ kết quả
@@ -721,6 +749,7 @@ class ChatController extends ChangeNotifier {
             notifyListeners();
         }
       }
+      mark('lượt chat kết thúc');
     } catch (error) {
       _turnError = error.toString();
     } finally {
