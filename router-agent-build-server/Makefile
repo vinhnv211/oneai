@@ -37,7 +37,7 @@ JSON_LIBS := -ljson-c
 
 TOOL_NAMES := traffic_stats network_get network_list wifi_get route_info network_set_preview wifi_set
 ROLLBACK_NAMES := rollback network_plan native_apply network_uci wifi_backend wifi_uci wifi_plan
-COMMON_NAMES := tool_common validator
+COMMON_NAMES := tool_common validator log uc_conf_min
 TOOL_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(TOOL_NAMES)))
 ROLLBACK_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(ROLLBACK_NAMES)))
 COMMON_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(COMMON_NAMES)))

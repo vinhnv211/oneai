@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "tools/router_tool_api.h"
+#include "unified/common.h"
 
 #define REQUEST_LIMIT (128U * 1024U)
 #define TOOL_OUTPUT_LIMIT (128U * 1024U)
@@ -174,7 +176,17 @@ static bool run_tool(const tool_definition_t *tool,
         return false;
     }
     output[0] = '\0';
-    result = tool->handler(argument, output, output_size);
+    {
+        struct timespec start, end;
+        long elapsed_ms;
+
+        (void)clock_gettime(CLOCK_MONOTONIC, &start);
+        result = tool->handler(argument, output, output_size);
+        (void)clock_gettime(CLOCK_MONOTONIC, &end);
+        elapsed_ms = (long)(end.tv_sec - start.tv_sec) * 1000L
+                   + (long)(end.tv_nsec - start.tv_nsec) / 1000000L;
+        UC_LOG_INFO("mcp", "tool %s rc=%d took %ld ms", tool->name, result, elapsed_ms);
+    }
     if (result != 0) {
         *message = "Router tool reported an error.";
         return false;
@@ -404,7 +416,11 @@ static void handle_request(struct json_object *request)
 
 int main(void)
 {
-    char *line = malloc(REQUEST_LIMIT + 2U);
+    char *line;
+
+    uc_init("router-agent");
+    UC_LOG_NOTICE("mcp", "session started");
+    line = malloc(REQUEST_LIMIT + 2U);
     if (line == NULL) return 1;
     while (fgets(line, (int)(REQUEST_LIMIT + 2U), stdin) != NULL) {
         size_t length = strlen(line);
