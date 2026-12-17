@@ -10,6 +10,7 @@ import '../net/tool_host.dart';
 import 'llm_service.dart';
 import 'net_tools.dart';
 import 'router_state.dart';
+import 'turn_timer.dart';
 
 /// Quy tắc "làm ngay, đừng thông báo" có vì model nhỏ hay trả lời "Đang kiểm
 /// tra..." rồi dừng thay vì gọi tool. Cấm thẳng hành vi đó mới dập được.
@@ -24,7 +25,8 @@ const String kSystemPrompt =
     'connect_device với đúng alias. “Kết nối tới router oneai” và “kết nối '
     'tới oneai” cùng nghĩa: alias là oneai; “router” không phải alias.\n'
     '3. Khi cần thông tin từ router, gọi công cụ ngay trong lượt này. Không '
-    'nói “đang kiểm tra”, “để tôi xem” hoặc hướng dẫn người dùng tự gọi công cụ.\n'
+    'nói “đang kiểm tra”, “đang lấy”, “để tôi xem”, “tôi sẽ lấy” hoặc hướng '
+    'dẫn người dùng tự gọi công cụ.\n'
     '4. Hỏi router có những interface nào hoặc cần chọn interface trước khi '
     'đọc/sửa thì gọi network_list. Hỏi LAN, WAN, IP hay cấu hình mạng thì '
     'gọi network_get. Hỏi Wi-Fi thì gọi wifi_get (ra0 là 5 GHz, rax0 là '
@@ -50,10 +52,11 @@ const String kSystemPrompt =
     '9. Không nói đổi cấu hình thành công trước kết quả tool có status '
     'confirmed. Nếu người dùng hủy hoặc tool báo lỗi, nói rõ router không '
     'được xác nhận thay đổi.\n'
-    '10. Khi người dùng chỉ yêu cầu kết nối router, sau connect_device phải '
-    'chỉ trả lời theo đúng kết quả tool trả về; không gọi thêm tool đọc cấu '
-    'hình trong cùng lượt. Chỉ xác nhận kết nối khi connected là true. Nếu '
-    'tool trả lỗi, báo đúng lỗi đó, không nói đã kết nối.\n'
+    '10. Chỉ trong lượt người dùng yêu cầu kết nối router: sau connect_device '
+    'chỉ trả lời theo đúng kết quả tool trả về, không gọi thêm tool đọc cấu '
+    'hình trong lượt đó. Chỉ xác nhận kết nối khi connected là true. Nếu '
+    'tool trả lỗi, báo đúng lỗi đó, không nói đã kết nối. Ở các lượt sau, '
+    'mọi câu hỏi về router vẫn phải gọi công cụ theo quy tắc 3 và 4.\n'
     'ĐỔI WI-FI:\n'
     '11. Khi người dùng muốn đổi tên Wi-Fi (SSID) hoặc mật khẩu Wi-Fi, gọi '
     'ngay wifi_set_preview trong cùng lượt: điền tên mới nếu người dùng đã '
@@ -363,6 +366,54 @@ LlamaChatMessage _replayable(StoredMessage message) {
   );
 }
 
+/// System prompt của mọi lượt: quy tắc cố định cộng trạng thái router.
+///
+/// Engine giữ KV cache của phần đầu prompt trùng với lượt trước; chỉ cần một
+/// ký tự ở đầu khác là phải tính lại cả prompt (đo được 60–150 s trên CPU).
+/// [routerState] vì vậy chỉ chứa thứ không đổi khi kết nối (xem
+/// `routerStateFor`). Trạng thái nằm ngay trong system prompt, không tách
+/// thành tin `system` giữa hội thoại: model 3B gặp dạng đó thì thôi gọi tool.
+String systemPromptFor(Map<String, Object?> routerState) =>
+    '$kSystemPrompt\n\nTRẠNG THÁI ROUTER (do ứng dụng tạo):\n'
+    '${jsonEncode(routerState)}';
+
+/// Tính sẵn phần đầu prompt ngay khi model nạp xong, để lượt chat đầu tiên
+/// không phải chờ đọc system prompt và mô tả tool.
+///
+/// Dựng tin system và danh sách tool bằng đúng các hàm [ChatController] dùng
+/// cho vòng đầu, nên phần đã tính trùng với prompt thật. Không ném lỗi.
+Future<void> warmUpPromptCache({
+  required LlmService llm,
+  required DeviceStore deviceStore,
+  required ToolHost toolHost,
+  required List<ToolDefinition> tools,
+}) async {
+  if (!llm.isReady) return;
+  try {
+    final routerState = await buildRouterState(
+      deviceStore: deviceStore,
+      toolHost: toolHost,
+    );
+    await llm.warmUp(
+      [
+        LlamaChatMessage.fromText(
+          role: LlamaChatRole.system,
+          text: systemPromptFor(routerState),
+        ),
+      ],
+      toolsFor(
+        tools,
+        promptToolNames(
+          isConnected: toolHost.isConnected,
+          deviceToolNames: toolHost.deviceToolNames,
+        ),
+      ),
+    );
+  } catch (error) {
+    debugPrint('[llm] không dựng được prompt warm-up: $error');
+  }
+}
+
 /// Điều phối một cuộc trò chuyện: phát lại lịch sử từ SQLite, chạy lượt, và
 /// lưu lại mọi thứ lượt đó sinh ra.
 class ChatController extends ChangeNotifier {
@@ -495,7 +546,8 @@ class ChatController extends ChangeNotifier {
 
     // Mọi lần từ chối đều nói rõ lý do. Trả về im lặng ở đây từng tốn cả buổi
     // debug: khoá engine bị kẹt trông y hệt app phớt lờ thao tác chạm.
-    if (_isGenerating || llm.turnInProgress) {
+    // Warm-up giữ khoá engine nhưng không phải "bận": lượt này chờ nó xong.
+    if (_isGenerating || (llm.turnInProgress && !llm.isWarmingUp)) {
       _turnError =
           'Model đang bận trả lời câu trước. Đợi một chút rồi thử lại.';
       notifyListeners();
@@ -600,38 +652,30 @@ class ChatController extends ChangeNotifier {
         return;
       }
 
-      // [perf] Đo thời gian từng chặng của lượt chat (tạm thời, để tìm chỗ chậm).
-      final perf = Stopwatch()..start();
-      var modelRound = 1;
-      var awaitingModel = true;
-      var lastMs = 0;
-      void mark(String label) {
-        final now = perf.elapsedMilliseconds;
-        final total = '$now'.padLeft(6);
-        final step = '+${now - lastMs}'.padLeft(7);
-        debugPrint('[perf] $total ms  ($step ms)  $label');
-        lastMs = now;
+      // Warm-up đang tính phần đầu prompt: chờ nó, phần đã tính được dùng lại.
+      if (llm.isWarmingUp) {
+        final wait = Stopwatch()..start();
+        await llm.waitForWarmUp();
+        debugPrint('[perf] chờ warm-up xong: ${wait.elapsedMilliseconds} ms');
       }
-      void markModelOutput() {
-        if (!awaitingModel) return;
-        awaitingModel = false;
-        mark('model ra kết quả đầu tiên (vòng $modelRound)');
-      }
+
+      // [perf] Thời gian từng chặng, xem TurnTimer. Tắt ở bản release.
+      final timer = TurnTimer();
 
       // Engine không nhớ gì giữa các lượt: dựng lại prompt từ lịch sử đã lưu.
       final window = await database.recentMessages(conversationId);
-      mark('đọc lịch sử xong (${window.length} tin)');
+      timer.mark('đọc lịch sử xong (${window.length} tin)');
       final routerState = await buildRouterState(
         deviceStore: deviceStore,
         toolHost: toolHost,
       );
-      mark('router state xong');
-      final replayed = <LlamaChatMessage>[
+      timer.mark('router state xong');
+      // System prompt giống hệt mọi lượt; lịch sử chỉ dài thêm ở cuối, nên
+      // engine chỉ phải tính phần mới.
+      final replayed = [
         LlamaChatMessage.fromText(
           role: LlamaChatRole.system,
-          text:
-              '$kSystemPrompt\n\nTRẠNG THÁI ROUTER (do ứng dụng tạo):\n'
-              '${jsonEncode(routerState)}',
+          text: systemPromptFor(routerState),
         ),
         ...window.map(_replayable),
       ];
@@ -640,9 +684,15 @@ class ChatController extends ChangeNotifier {
         llm: llm,
         messages: replayed,
         tools: tools,
-        // Được tính lại mỗi vòng, nên connect_device gọi trong chính lượt này
-        // sẽ mở khoá các tool đọc cho vòng sau.
-        provideTools: () => toolsFor(tools, toolHost.deviceToolNames),
+        // Được tính lại mỗi vòng. Với thiết bị đủ chức năng, danh sách giống
+        // hệt trước và sau connect_device nên phần đầu prompt không đổi.
+        provideTools: () => toolsFor(
+          tools,
+          promptToolNames(
+            isConnected: toolHost.isConnected,
+            deviceToolNames: toolHost.deviceToolNames,
+          ),
+        ),
         // Với lệnh đổi LAN tĩnh rõ ràng, chính handler đã đọc network_get
         // trước khi preview. Ép vòng này chỉ được gọi preview để model không
         // dừng sau bước đọc rồi bịa ra kết quả apply.
@@ -650,7 +700,7 @@ class ChatController extends ChangeNotifier {
       )) {
         switch (event) {
           case TextDelta(:final text):
-            markModelOutput();
+            timer.modelOutput();
             // Tóm tắt đổi LAN lấy từ kết quả do app sở hữu bên dưới. Không
             // bao giờ stream lời model nói trước khi có kết quả đó.
             if (!requiresLanPreview) {
@@ -662,9 +712,14 @@ class ChatController extends ChangeNotifier {
             // Phần suy luận lưu kèm tin nhắn hoàn chỉnh, không stream ra.
             break;
 
+          case AnswerRetracted():
+            timer.retried();
+            _streamingText = '';
+            notifyListeners();
+
           case ToolCallRequested(:final id, :final name, :final arguments):
-            markModelOutput();
-            mark('gọi tool $name');
+            timer.modelOutput();
+            timer.mark('gọi tool $name');
             _activeToolLog.add('Đang gọi $name…');
             await database.insertMessage(
               conversationId: conversationId,
@@ -682,9 +737,7 @@ class ChatController extends ChangeNotifier {
             :final result,
             :final failed,
           ):
-            mark('tool $name xong${failed ? ' (lỗi)' : ''}');
-            modelRound++;
-            awaitingModel = true;
+            timer.toolDone(name, failed: failed);
             if (requiresLanPreview && name == 'network_set_preview') {
               previewAttempted = true;
               lanChangeStatus = failed ? null : _toolStatus(result);
@@ -717,8 +770,7 @@ class ChatController extends ChangeNotifier {
             :final reasoning,
             :final isFinal,
           ):
-            markModelOutput();
-            mark('model nói xong (vòng $modelRound, isFinal=$isFinal)');
+            timer.modelDone(isFinal: isFinal);
             _streamingText = '';
             // Văn bản đi kèm tool call chỉ là lời dạo đầu. Với luồng đổi LAN
             // được bảo vệ thì bỏ hẳn, và chỉ lưu trạng thái suy ra từ kết quả
@@ -749,7 +801,7 @@ class ChatController extends ChangeNotifier {
             notifyListeners();
         }
       }
-      mark('lượt chat kết thúc');
+      timer.mark('lượt chat kết thúc');
     } catch (error) {
       _turnError = error.toString();
     } finally {

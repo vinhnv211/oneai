@@ -14,8 +14,26 @@ typedef ApplyNetworkPlan =
 typedef ReconnectAndConfirmHealth =
     Future<bool> Function({
       required String healthToken,
-      required int deadlineSeconds,
+      required DateTime deadline,
     });
+
+/// Thời hạn agent cấp cho một bản xem trước LAN, tính từ lúc nó tạo bản xem
+/// trước. Phải khớp `RB_NETWORK_PLAN_TTL_SECONDS` trong
+/// router-agent-build-server/src/tools/rollback/network_plan.h.
+const Duration kLanHealthWindow = Duration(seconds: 300);
+
+/// Chừa ra cho độ trễ mạng và độ lệch nhỏ giữa hai lần đọc đồng hồ.
+const Duration kLanDeadlineMargin = Duration(seconds: 5);
+
+/// Hạn chót xác nhận LAN theo đồng hồ của *máy này*.
+///
+/// Không dùng `deadline` router trả về: đó là epoch theo đồng hồ board, mà
+/// đồng hồ board có thể lệch nhiều ngày (đo được lệch ~5 ngày). So epoch đó
+/// với `DateTime.now()` của điện thoại làm vòng kết nối lại không chạy lần
+/// nào. [previewSentAt] lấy *trước* khi gửi preview, nên luôn sớm hơn hoặc
+/// bằng mốc router dùng; hạn tính ra vì vậy không bao giờ muộn hơn hạn thật.
+DateTime lanHealthDeadline(DateTime previewSentAt) =>
+    previewSentAt.add(kLanHealthWindow).subtract(kLanDeadlineMargin);
 
 /// Quy tắc nhỏ, dễ test, bao quanh một thay đổi LAN đã được duyệt.
 ///
@@ -31,7 +49,7 @@ Future<NetworkApplyOutcome> runApprovedNetworkApply({
   required String proto,
   required String planToken,
   required String previewHealthToken,
-  required int previewDeadlineSeconds,
+  required DateTime previewDeadline,
   required ApplyNetworkPlan apply,
   required ReconnectAndConfirmHealth reconnectAndConfirmHealth,
 }) async {
@@ -63,7 +81,7 @@ Future<NetworkApplyOutcome> runApprovedNetworkApply({
 
   final healthy = await reconnectAndConfirmHealth(
     healthToken: previewHealthToken,
-    deadlineSeconds: previewDeadlineSeconds,
+    deadline: previewDeadline,
   );
   return healthy
       ? const NetworkApplyOutcome(

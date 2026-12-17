@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/foundation.dart';
 
 import 'device_profile.dart';
 
@@ -38,6 +39,10 @@ class OpenWrtException implements Exception {
 /// chẩn đoán thiết bị chưa có nó.
 class OpenWrtSession {
   OpenWrtSession._(this._client, this.device);
+
+  @visibleForTesting
+  OpenWrtSession.forTesting(SSHClient client, DeviceProfile device)
+    : this._(client, device);
 
   final SSHClient _client;
   final DeviceProfile device;
@@ -87,9 +92,15 @@ class OpenWrtSession {
     );
   }
 
+  /// Không bao giờ ném lỗi. Phiên đứt vì lỗi socket (vd. máy này vừa mất
+  /// Wi-Fi của router khi đổi SSID) làm `done` kết thúc bằng lỗi; khi đó phiên
+  /// coi như đã đóng. Nếu ném ra, `disconnect`/`adopt` dừng giữa chừng: phiên
+  /// chết kẹt lại và bước kết nối lại để health-confirm không bao giờ chạy.
   Future<void> close() async {
     _client.close();
-    await _client.done;
+    try {
+      await _client.done;
+    } catch (_) {}
   }
 }
 

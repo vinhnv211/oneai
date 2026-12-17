@@ -168,34 +168,14 @@ void main() {
     });
   });
 
-  test('router state contains aliases and LLM-safe capabilities only', () {
+  test('router state contains aliases and settings only', () {
     final state = routerStateFor(
       aliases: const ['oneai'],
-      connectedDeviceAlias: 'oneai',
-      deviceToolNames: const {
-        'traffic_stats',
-        'network_get',
-        'network_list',
-        'route_info',
-        'wifi_get',
-        'network_set_preview',
-        'network_set_apply',
-        'network_set_health_confirm',
-      },
       networkApplyEnabled: false,
     );
 
     expect(state, {
       'saved_device_aliases': ['oneai'],
-      'connected_device_alias': 'oneai',
-      'available_router_tools': [
-        'network_get',
-        'network_list',
-        'network_set_preview',
-        'route_info',
-        'traffic_stats',
-        'wifi_get',
-      ],
       'network_apply_enabled': false,
     });
   });

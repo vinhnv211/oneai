@@ -1,9 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:llamadart/llamadart.dart';
 
 import '../net/agent_protocol.dart';
 import '../net/device_profile.dart';
 import '../net/mcp_client.dart';
 import '../net/mcp_transport.dart';
+import '../net/network_apply_flow.dart';
 import '../net/openwrt_session.dart';
 import '../net/tool_host.dart';
 import '../net/validation.dart';
@@ -20,17 +22,32 @@ import 'tool_catalogue.dart';
 ///
 /// Tất cả đều là tool đọc, trừ `network_set_preview` — đường ghi duy nhất, và
 /// nó cũng chỉ staging thay đổi để hộp thoại xác nhận duyệt.
-List<ToolDefinition> buildNetworkTools(DeviceStore store, ToolHost host) => [
-  _listDevices(store),
-  _connectDevice(store, host),
-  _networkGet(host),
-  _networkList(host),
-  _wifiGet(host),
-  _routeInfo(host),
-  _trafficStats(host),
-  _networkSetPreview(store, host),
-  _wifiSetPreview(store, host),
-];
+List<ToolDefinition> buildNetworkTools(DeviceStore store, ToolHost host) {
+  host.autoConnect = () => _autoConnectSingleDevice(store, host);
+  return [
+    _listDevices(store),
+    _connectDevice(store, host),
+    _networkGet(host),
+    _networkList(host),
+    _wifiGet(host),
+    _routeInfo(host),
+    _trafficStats(host),
+    _networkSetPreview(store, host),
+    _wifiSetPreview(store, host),
+  ];
+}
+
+/// Tự kết nối khi chỉ có đúng một router đã lưu, vì khi đó không phải đoán.
+///
+/// 0 hoặc nhiều router thì không làm gì: tool trả lỗi "Hãy gọi connect_device
+/// trước" như cũ để model hỏi người dùng. Thiếu mật khẩu hoặc SSH lỗi thì ném
+/// [OpenWrtException], model nhận đúng nguyên nhân.
+Future<void> _autoConnectSingleDevice(DeviceStore store, ToolHost host) async {
+  final devices = await store.list();
+  if (devices.length != 1) return;
+  debugPrint('[net] tự kết nối tới ${devices.single.alias}');
+  await connectAndAdopt(store, host, devices.single.alias);
+}
 
 /// Những tool router duy nhất được phép lộ ra cho LLM.
 ///
@@ -88,6 +105,26 @@ List<ToolDefinition> toolsFor(
   return [...local, ...remote];
 }
 
+/// Tool mà router-agent khai báo khi đủ chức năng. Dùng thay danh sách của
+/// thiết bị lúc chưa kết nối, xem [promptToolNames].
+final Set<String> kAssumedAgentToolNames = Set.unmodifiable(
+  kLlmRouterToolNames.union(kWifiSetToolNames),
+);
+
+/// Tên tool đưa cho [toolsFor] khi dựng prompt.
+///
+/// Chưa kết nối thì giả định thiết bị đủ chức năng, để danh sách tool trong
+/// prompt giống hệt trước và sau `connect_device`. Danh sách tool nằm ở đầu
+/// prompt: đổi nó là engine phải tính lại cả prompt (đo được ~60 s trên CPU).
+/// Tool router bị gọi trước khi kết nối chỉ trả lỗi "Hãy gọi connect_device
+/// trước" từ `requireClient()`, không chạm vào router.
+///
+/// Đã kết nối thì dùng đúng danh sách thiết bị khai báo, như trước.
+Set<String> promptToolNames({
+  required bool isConnected,
+  required Set<String> deviceToolNames,
+}) => isConnected ? deviceToolNames : kAssumedAgentToolNames;
+
 // Giá trị mặc định để model luôn có cái hợp lệ mà gửi khi người dùng hỏi
 // chung chung. Model không tự tìm ra được: agent không có tool liệt kê section,
 // nên đoán sai là không có đường sửa.
@@ -100,9 +137,10 @@ const String kDefaultTrafficInterface = 'br-lan';
 
 /// Các section wireless đưa cho model.
 ///
-/// Khai báo dạng enum chứ không kể trong mô tả: mô tả chỉ là lời khuyên mà
-/// model nhỏ bỏ qua — nó từng bịa ra `wlan0` dù có sẵn danh sách này trước mặt
-/// — còn enum thành ràng buộc grammar GBNF mà sampler không thoát ra được.
+/// Khai báo dạng enum để model thấy danh sách trong schema. Nhưng enum KHÔNG
+/// thành ràng buộc grammar: llamadart 0.8.17 dựng grammar Hermes (Qwen2.5)
+/// chỉ theo `type` và bỏ qua `enum`, nên model vẫn sinh được `wlan0`, `lan`.
+/// Handler của `_readTool` vì vậy tự đổi giá trị ngoài danh sách về mặc định.
 ///
 /// Luôn đọc AP đang bật thay vì radio hoặc interface client/đang tắt.
 const List<String> kWifiSections = [kDefaultWifiSection, 'rax0'];
@@ -149,43 +187,54 @@ ToolDefinition _connectDevice(
       required: true,
     ),
   ],
-  handler: (params) async {
-    final alias = params.getRequiredString('device');
-    final session = await connectByAlias(store, alias);
-    final client = McpClient(SshMcpTransport(session.client));
-
-    final McpServerInfo server;
-    try {
-      // Thiết bị tự khai ở đây: danh tính và danh sách tool trong một lần
-      // exec, thay vì app phải dò từng thứ.
-      server = await client.connect();
-    } catch (_) {
-      // Giữa connectByAlias và adopt, phiên đang sống nhưng vô chủ: ToolHost
-      // chưa giữ nên không ai đóng nó. Router chưa cài agent hỏng đúng ở đây
-      // và model được bảo thử lại — mỗi lần thử là rò một kết nối SSH.
-      await session.close();
-      rethrow;
-    }
-    await host.adopt(session, client);
-
-    // `tools/list` là báo cáo capability của router, không phải catalogue của
-    // app. Chỉ lấy phần giao: router mới có thể khai tên mà bản build này chưa
-    // có schema hay handler an toàn.
-    final supported = llmRouterToolsFor(server.toolNames);
-    final missing = kLlmRouterToolNames.difference(supported);
-    return {
-      'connected': true,
-      'device': alias,
-      'agent': server.name,
-      'agent_version': server.version,
-      'supported_tools': supported.toList()..sort(),
-      // Không phải thứ chặn model gọi tool thiếu — [toolsFor] làm việc đó
-      // bằng cách không đưa ra. Đây là *lời giải thích* cho sự vắng mặt, để
-      // model nói được "router này không đọc được lưu lượng".
-      if (missing.isNotEmpty) 'unavailable_tools': missing.toList()..sort(),
-    };
-  },
+  handler: (params) =>
+      connectAndAdopt(store, host, params.getRequiredString('device')),
 );
+
+/// Mở SSH tới [alias], hỏi agent danh sách tool, rồi giao phiên cho [host].
+///
+/// Dùng chung cho tool `connect_device` và tự kết nối trong
+/// [ToolHost.ensureClient]. Trả về kết quả đưa cho model; ném
+/// [OpenWrtException] khi không tìm thấy thiết bị, thiếu mật khẩu hoặc SSH lỗi.
+Future<Map<String, dynamic>> connectAndAdopt(
+  DeviceStore store,
+  ToolHost host,
+  String alias,
+) async {
+  final session = await connectByAlias(store, alias);
+  final client = McpClient(SshMcpTransport(session.client));
+
+  final McpServerInfo server;
+  try {
+    // Thiết bị tự khai ở đây: danh tính và danh sách tool trong một lần
+    // exec, thay vì app phải dò từng thứ.
+    server = await client.connect();
+  } catch (_) {
+    // Giữa connectByAlias và adopt, phiên đang sống nhưng vô chủ: ToolHost
+    // chưa giữ nên không ai đóng nó. Router chưa cài agent hỏng đúng ở đây
+    // và model được bảo thử lại — mỗi lần thử là rò một kết nối SSH.
+    await session.close();
+    rethrow;
+  }
+  await host.adopt(session, client);
+
+  // `tools/list` là báo cáo capability của router, không phải catalogue của
+  // app. Chỉ lấy phần giao: router mới có thể khai tên mà bản build này chưa
+  // có schema hay handler an toàn.
+  final supported = llmRouterToolsFor(server.toolNames);
+  final missing = kLlmRouterToolNames.difference(supported);
+  return {
+    'connected': true,
+    'device': alias,
+    'agent': server.name,
+    'agent_version': server.version,
+    'supported_tools': supported.toList()..sort(),
+    // Không phải thứ chặn model gọi tool thiếu — [toolsFor] làm việc đó
+    // bằng cách không đưa ra. Đây là *lời giải thích* cho sự vắng mặt, để
+    // model nói được "router này không đọc được lưu lượng".
+    if (missing.isNotEmpty) 'unavailable_tools': missing.toList()..sort(),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Tool đọc — chuyển tiếp xuống agent
@@ -306,13 +355,16 @@ ToolDefinition _networkSetPreview(
       gateway: gateway,
     );
 
-    final client = host.requireClient();
+    final client = await host.ensureClient();
     try {
       // Bước đọc này ép trong code chứ không chỉ nhờ prompt, để bản xem trước
       // luôn dựa trên hiện trạng quan sát được.
       final current = await client.callTool('network_get', {
         'interface': interface,
       });
+      // Mốc hạn chót theo đồng hồ điện thoại, lấy trước khi gửi preview (xem
+      // lanHealthDeadline). `deadline` router trả về chỉ để kiểm giao thức.
+      final previewSentAt = DateTime.now();
       final preview = await client.callTool('network_set_preview', {
         'interface': interface,
         'proto': proto,
@@ -339,8 +391,9 @@ ToolDefinition _networkSetPreview(
           summary: _lanChangeSummary(proto: proto, ipaddr: ipaddr),
           pendingChanges: _formatNetworkPreview(preview),
           warning:
-              'Đổi cấu hình LAN có thể làm điện thoại mất kết nối với router. '
-              'Nếu xảy ra, hãy kết nối lại bằng địa chỉ IP mới.',
+              'Sau khi áp dụng, điện thoại cần tắt rồi bật lại Wi-Fi để nhận '
+              'địa chỉ mới; ứng dụng sẽ hướng dẫn và tự xác nhận. Không xác '
+              'nhận kịp thì router tự khôi phục IP cũ.',
         ),
       );
       final safePreview = _safePreview(preview);
@@ -368,7 +421,7 @@ ToolDefinition _networkSetPreview(
         deviceStore: store,
         planToken: planToken,
         healthToken: healthToken,
-        deadlineSeconds: deadline.toInt(),
+        deadline: lanHealthDeadline(previewSentAt),
         newHost: ipaddr,
       );
       return {
@@ -483,6 +536,24 @@ Map<String, dynamic> _safePreview(Map<String, dynamic> preview) => {
   if (preview['diff'] is Map) 'diff': preview['diff'],
 };
 
+/// Giá trị tham số thật sự gửi xuống router.
+///
+/// Đầu vào: chuỗi model viết, danh sách hợp lệ (nếu có), giá trị mặc định.
+/// Đầu ra: [defaultValue] khi model bỏ trống hoặc viết giá trị ngoài
+/// [choices] (model từng gửi section "lan" cho wifi_get: grammar của llamadart
+/// không ép enum, xem [kWifiSections]); còn lại là giá trị đã trim.
+String resolveToolArgument(
+  String? written, {
+  List<String>? choices,
+  required String defaultValue,
+}) {
+  final value = written?.trim() ?? '';
+  if (value.isEmpty || (choices != null && !choices.contains(value))) {
+    return defaultValue;
+  }
+  return value;
+}
+
 /// Tool chỉ đọc: không staging, không xác nhận, không định dạng kết quả riêng
 /// — phản hồi của agent đi thẳng tới model.
 ///
@@ -519,18 +590,19 @@ ToolDefinition _readTool(
     handler: (params) async {
       final arguments = <String, dynamic>{};
       if (argument != null) {
-        final written = params.getString(argument)?.trim();
-        final value = (written == null || written.isEmpty)
-            ? defaultValue!
-            : written;
-        // Vẫn chạy dù grammar đã ràng buộc giá trị: grammar ràng model chứ
-        // không ràng lần sửa file này sau này, mà đây là đường ra thiết bị.
+        final value = resolveToolArgument(
+          params.getString(argument),
+          choices: choices,
+          defaultValue: defaultValue!,
+        );
+        // Kiểm lại trước khi ra thiết bị: grammar không ép enum, và giá trị
+        // không có danh sách (traffic_stats) đi thẳng từ model.
         validate?.call(value);
         arguments[argument] = value;
       }
 
       try {
-        return await host.requireClient().callTool(name, arguments);
+        return await (await host.ensureClient()).callTool(name, arguments);
       } on AgentErrorException catch (error) {
         // Trả về dạng dữ liệu chứ không ném: ném thì model vẫn nhận được lỗi
         // nhưng mất hint — thứ ngăn model nhỏ thử lại một lời gọi vô vọng.

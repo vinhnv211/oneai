@@ -9,6 +9,7 @@ import '../net/device_profile.dart';
 import '../net/tool_host.dart';
 import 'app_theme.dart';
 import 'confirm_dialog.dart';
+import 'lan_rejoin_dialog.dart';
 import 'message_bubble.dart';
 import 'wifi_change_dialog.dart';
 import 'wifi_rejoin_dialog.dart';
@@ -71,6 +72,11 @@ class _ChatScreenState extends State<ChatScreen> {
       if (!mounted) return false;
       return showWifiRejoinDialog(context, request);
     };
+    // Đổi IP LAN: hướng dẫn nhận địa chỉ mới trong lúc app tự kết nối lại.
+    widget.toolHost.awaitLanRejoin = (request) async {
+      if (!mounted) return true;
+      return showLanRejoinDialog(context, request);
+    };
   }
 
   void _onLlmChanged() {
@@ -101,6 +107,7 @@ class _ChatScreenState extends State<ChatScreen> {
     widget.toolHost.confirm = (_) async => false;
     widget.toolHost.askWifiChange = (_) async => null;
     widget.toolHost.awaitWifiRejoin = (_) async => false;
+    widget.toolHost.awaitLanRejoin = (_) async => true;
     widget.llm.removeListener(_onLlmChanged);
     _controller.removeListener(_onControllerChanged);
     _controller.dispose();

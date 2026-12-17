@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:llamadart/llamadart.dart';
@@ -25,6 +26,9 @@ const String kModel3bSmaller =
     'hf://bartowski/Qwen2.5-3B-Instruct-GGUF/Qwen2.5-3B-Instruct-Q3_K_M.gguf'; // 1517 MB
 
 enum LlmStatus { idle, downloading, loading, ready, error }
+
+/// Cỡ ngữ cảnh của engine. File cache prompt gắn với giá trị này.
+const int kContextSize = 8192;
 
 /// Quản lý vòng đời [LlamaEngine]. Mọi hội thoại dùng chung một engine; lịch
 /// sử nằm trong SQLite chứ không trong engine.
@@ -98,7 +102,14 @@ class LlmService extends ChangeNotifier {
 
       await engine.loadModelSource(
         ModelSource.parse(_modelSource),
-        modelParams: const ModelParams(contextSize: 8192, gpuLayers: 0),
+        modelParams: const ModelParams(
+          contextSize: kContextSize,
+          gpuLayers: 0,
+          // Cố định 3 luồng: để tự chọn (4) thì HyperOS dồn cả 4 vào 3 nhân
+          // A715, hai luồng chen một nhân, cả nhóm chờ nhau (đo 100–600 s).
+          numberOfThreads: 3, // sinh câu trả lời
+          numberOfThreadsBatch: 3, // đọc prompt (prefill), bước chậm nhất
+        ),
         options: ModelLoadOptions(cacheDirectory: cacheDir),
         onProgress: (progress) {
           _downloadProgress = progress.fraction;
@@ -119,6 +130,121 @@ class LlmService extends ChangeNotifier {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Warm-up: tính sẵn phần đầu prompt cố định (system prompt + mô tả tool)
+  // -------------------------------------------------------------------------
+
+  Future<void>? _warmUp;
+
+  /// Đang tính sẵn (hoặc nạp từ file) phần đầu prompt.
+  bool get isWarmingUp => _warmUp != null;
+
+  /// Chờ warm-up đang chạy xong; xong ngay nếu không có.
+  Future<void> waitForWarmUp() => _warmUp ?? Future<void>.value();
+
+  /// Tính sẵn KV cache cho [prefix] (chỉ tin system) và [tools], đúng như vòng
+  /// đầu của một lượt chat sẽ dựng. Lượt sau đó chỉ phải đọc phần mới.
+  ///
+  /// Lần đầu: tính (~2–3 phút trên CPU điện thoại) rồi lưu ra file. Các lần mở
+  /// app sau: nạp file (vài giây). File lưu kèm đúng dãy token đã tính, nên dù
+  /// prompt đã đổi, engine chỉ dùng lại phần đầu còn trùng: không bao giờ dùng
+  /// nhầm cache. Không bao giờ ném lỗi: lỗi thì chỉ mất phần tăng tốc.
+  Future<void> warmUp(
+    List<LlamaChatMessage> prefix,
+    List<ToolDefinition> tools,
+  ) {
+    if (!isReady || _turnInProgress) return Future<void>.value();
+    return _warmUp ??= _runWarmUp(
+      engine,
+      prefix,
+      tools,
+    ).whenComplete(() => _warmUp = null);
+  }
+
+  Future<void> _runWarmUp(
+    LlamaEngine engine,
+    List<LlamaChatMessage> prefix,
+    List<ToolDefinition> tools,
+  ) async {
+    if (!beginTurn()) return;
+    final watch = Stopwatch()..start();
+    try {
+      // Dựng và tách token đúng như engine.create sẽ làm cho vòng đầu.
+      final template = await engine.chatTemplate(
+        prefix,
+        tools: tools,
+        includeTokenCount: false,
+      );
+      final tokens = await engine.tokenize(template.prompt);
+      final persist = engine.supportsStatePersistence;
+      final file = persist ? await _promptCacheFile() : null;
+
+      if (file != null && await file.exists()) {
+        try {
+          final loaded = await engine.stateLoadFile(
+            file.path,
+            tokenCapacity: kContextSize,
+          );
+          if (listEquals(loaded.tokens, tokens)) {
+            debugPrint(
+              '[llm] warm-up: nạp cache từ file (${tokens.length} token) '
+              '${watch.elapsedMilliseconds} ms',
+            );
+            return;
+          }
+          debugPrint('[llm] warm-up: cache trong file đã cũ, tính lại');
+        } catch (error) {
+          debugPrint('[llm] warm-up: nạp cache lỗi, tính lại ($error)');
+          try {
+            await file.delete();
+          } catch (_) {}
+        }
+      }
+
+      // Sinh 1 token rồi bỏ: chỉ cần engine đọc xong prompt.
+      await engine
+          .create(
+            prefix,
+            tools: tools,
+            params: const GenerationParams(maxTokens: 1, temp: 0.0),
+          )
+          .drain<void>();
+      debugPrint(
+        '[llm] warm-up: tính prompt ${tokens.length} token '
+        '${watch.elapsedMilliseconds} ms',
+      );
+
+      if (file != null) {
+        // Ghi ra file tạm rồi đổi tên: app bị tắt giữa chừng cũng không để lại
+        // file hỏng mang đúng tên.
+        final saveWatch = Stopwatch()..start();
+        final temp = File('${file.path}.tmp');
+        if (await engine.stateSaveFile(temp.path, tokens: tokens)) {
+          await temp.rename(file.path);
+          debugPrint(
+            '[llm] warm-up: đã lưu cache ra file '
+            '(${(await file.length()) ~/ (1024 * 1024)} MB) '
+            '${saveWatch.elapsedMilliseconds} ms',
+          );
+        }
+      }
+    } catch (error) {
+      debugPrint('[llm] warm-up lỗi, bỏ qua: $error');
+    } finally {
+      endTurn();
+    }
+  }
+
+  /// Một file cho mỗi model và cỡ ngữ cảnh: state llama.cpp chỉ nạp được vào
+  /// đúng model và cấu hình đã lưu ra nó.
+  Future<File> _promptCacheFile() async {
+    final dir = Directory(
+      p.join((await getApplicationSupportDirectory()).path, 'prompt_cache'),
+    );
+    await dir.create(recursive: true);
+    return File(p.join(dir.path, promptCacheFileName(_modelSource)));
+  }
+
   void _setStatus(LlmStatus status) {
     _status = status;
     notifyListeners();
@@ -130,6 +256,16 @@ class LlmService extends ChangeNotifier {
     _engine = null;
     super.dispose();
   }
+}
+
+/// Tên file cache prompt cho [modelSource]: tên file model và cỡ ngữ cảnh,
+/// chỉ giữ ký tự an toàn cho tên file.
+String promptCacheFileName(String modelSource) {
+  final model = modelSource.split('/').last.replaceAll(
+    RegExp(r'[^A-Za-z0-9._-]'),
+    '_',
+  );
+  return '$model.ctx$kContextSize.state';
 }
 
 // ---------------------------------------------------------------------------
@@ -196,6 +332,12 @@ class AssistantMessageCompleted extends TurnEvent {
   });
 }
 
+/// Văn bản vừa stream của vòng này bị bỏ: model chỉ hứa làm mà không gọi
+/// tool, vòng được chạy lại với bắt buộc gọi tool. UI xoá phần đang hiện.
+class AnswerRetracted extends TurnEvent {
+  const AnswerRetracted();
+}
+
 // ---------------------------------------------------------------------------
 // Vòng lặp gọi tool
 // ---------------------------------------------------------------------------
@@ -247,13 +389,21 @@ class ToolRoundPlan {
 /// Thu hẹp một vòng về đúng [requiredToolName] cho tới khi tool đó được gọi.
 /// Tự vô hiệu nếu router không khai báo tool, để bên gọi báo "không hỗ trợ"
 /// thay vì bịa thành công.
+///
+/// [forceToolCall]: vòng chạy lại sau khi model chỉ hứa (xem
+/// [isPromiseWithoutAction]); grammar ép mở `<tool_call>` ngay, model vẫn tự
+/// chọn tool nào trong [offered].
 ToolRoundPlan planToolRound({
   required List<ToolDefinition>? offered,
   required String? requiredToolName,
   required bool requiredToolHasBeenCalled,
+  bool forceToolCall = false,
 }) {
   if (offered == null) {
     return const ToolRoundPlan(tools: null, toolChoice: ToolChoice.none);
+  }
+  if (forceToolCall) {
+    return ToolRoundPlan(tools: offered, toolChoice: ToolChoice.required);
   }
 
   if (requiredToolName != null && !requiredToolHasBeenCalled) {
@@ -266,6 +416,20 @@ ToolRoundPlan planToolRound({
   }
   return ToolRoundPlan(tools: offered, toolChoice: ToolChoice.auto);
 }
+
+/// Câu mở đầu kiểu "Đang lấy…", "Để tôi kiểm tra…", "Tôi sẽ…": lời hứa làm.
+final RegExp _promisePrefix = RegExp(
+  r'^\s*(?:đang|để\s+tôi|tôi\s+(?:sẽ|đang)|vui\s+lòng\s+(?:chờ|đợi)|'
+  r'xin\s+(?:chờ|đợi)|chờ\s+(?:chút|một\s+chút|tôi))',
+  caseSensitive: false,
+);
+
+/// Model 3B đôi khi trả lời "Đang lấy tên Wi-Fi." rồi dừng, không gọi tool
+/// (temp 0 nên cùng câu là lặp lại y hệt). Câu ngắn mở đầu bằng lời hứa mà
+/// không kèm tool call thì coi là hứa suông. Giới hạn độ dài để không bắt nhầm
+/// câu trả lời thật dài tình cờ mở đầu bằng "Đang".
+bool isPromiseWithoutAction(String text) =>
+    text.trim().length <= 120 && _promisePrefix.hasMatch(text);
 
 /// Chạy trọn một lượt chat, gọi tool mỗi khi model yêu cầu.
 ///
@@ -321,6 +485,9 @@ Stream<TurnEvent> _runChatTurnLocked({
   required int maxToolRounds,
 }) async* {
   var requiredToolHasBeenCalled = false;
+  // Mỗi lượt chỉ chạy lại một lần, để model không thể kẹt vòng lặp.
+  var promiseRetried = false;
+  var forceToolCall = false;
   for (var round = 0; round <= maxToolRounds; round++) {
     final text = StringBuffer();
     final thinking = StringBuffer();
@@ -335,7 +502,9 @@ Stream<TurnEvent> _runChatTurnLocked({
       offered: offered,
       requiredToolName: requiredToolName,
       requiredToolHasBeenCalled: requiredToolHasBeenCalled,
+      forceToolCall: forceToolCall,
     );
+    forceToolCall = false;
 
     await for (final chunk in engine.create(
       messages,
@@ -364,7 +533,24 @@ Stream<TurnEvent> _runChatTurnLocked({
       }
     }
 
+    await _logRoundPerf(engine, round);
     final reasoning = thinking.isEmpty ? null : thinking.toString();
+
+    // Hứa làm mà không gọi tool: bỏ câu đó, chạy lại đúng vòng này với bắt
+    // buộc gọi tool. Prompt không đổi nên engine dùng lại KV cache (~1–2 s).
+    // Chỉ xét vòng đầu: sau khi tool đã trả kết quả, câu ngắn mở đầu bằng
+    // "Đang…" có thể là câu trả lời thật ("Đang dùng mã hoá psk2.").
+    if (round == 0 &&
+        builders.isEmpty &&
+        !promiseRetried &&
+        roundPlan.toolChoice == ToolChoice.auto &&
+        isPromiseWithoutAction(text.toString())) {
+      promiseRetried = true;
+      forceToolCall = true;
+      round--;
+      yield const AnswerRetracted();
+      continue;
+    }
 
     // Không xin tool nào — lượt kết thúc.
     if (builders.isEmpty) {
@@ -454,4 +640,18 @@ Stream<TurnEvent> _runChatTurnLocked({
       );
     }
   }
+}
+
+/// [llm] Số token model phải đọc (prefill) và sinh ở vòng vừa xong, do
+/// llama.cpp đo. Đọc ít token nghĩa là KV cache đang được dùng lại.
+Future<void> _logRoundPerf(LlamaEngine engine, int round) async {
+  try {
+    final perf = await engine.getPerformanceContext();
+    if (perf == null) return;
+    debugPrint(
+      '[llm] vòng ${round + 1}: đọc prompt ${perf.promptEvalTokens} token / '
+      '${perf.promptEvalMs.round()} ms, sinh ${perf.evalTokens} token / '
+      '${perf.evalMs.round()} ms',
+    );
+  } catch (_) {}
 }

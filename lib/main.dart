@@ -4,6 +4,7 @@ import 'package:llamadart/llamadart.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'data/chat_database.dart';
+import 'llm/chat_controller.dart';
 import 'llm/llm_service.dart';
 import 'llm/net_tools.dart';
 import 'net/device_profile.dart';
@@ -68,7 +69,15 @@ class _ChatbotAppState extends State<ChatbotApp> {
   void initState() {
     super.initState();
     // Không await: UI hiện ngay, banner trạng thái báo tiến độ tải/nạp.
-    _llm.load();
+    // Nạp xong thì tính sẵn phần đầu prompt (hoặc nạp từ file) ở nền.
+    _llm.load().then(
+      (_) => warmUpPromptCache(
+        llm: _llm,
+        deviceStore: widget.deviceStore,
+        toolHost: _toolHost,
+        tools: _tools,
+      ),
+    );
   }
 
   @override

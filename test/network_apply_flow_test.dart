@@ -18,13 +18,13 @@ void main() {
         proto: 'static',
         planToken: expectedPlanToken,
         previewHealthToken: expectedHealthToken,
-        previewDeadlineSeconds: 2000000000,
+        previewDeadline: DateTime.fromMillisecondsSinceEpoch(2000000000000),
         apply: (_) async {
           applyCalls++;
           return {};
         },
         reconnectAndConfirmHealth:
-            ({required healthToken, required deadlineSeconds}) async {
+            ({required healthToken, required deadline}) async {
               healthCalls++;
               return true;
             },
@@ -44,13 +44,13 @@ void main() {
         proto: 'dhcp',
         planToken: expectedPlanToken,
         previewHealthToken: expectedHealthToken,
-        previewDeadlineSeconds: 2000000000,
+        previewDeadline: DateTime.fromMillisecondsSinceEpoch(2000000000000),
         apply: (_) async {
           applyCalls++;
           return {};
         },
         reconnectAndConfirmHealth:
-            ({required healthToken, required deadlineSeconds}) async => true,
+            ({required healthToken, required deadline}) async => true,
       );
 
       expect(result.status, 'dhcp_preview_only');
@@ -67,7 +67,7 @@ void main() {
         proto: 'static',
         planToken: expectedPlanToken,
         previewHealthToken: expectedHealthToken,
-        previewDeadlineSeconds: 2000000000,
+        previewDeadline: DateTime.fromMillisecondsSinceEpoch(2000000000000),
         apply: (arguments) async {
           applyCalls++;
           expect(arguments, {
@@ -77,10 +77,10 @@ void main() {
           return {'health_token': expectedHealthToken, 'deadline': 2000000000};
         },
         reconnectAndConfirmHealth:
-            ({required healthToken, required deadlineSeconds}) async {
+            ({required healthToken, required deadline}) async {
               healthCalls++;
               expect(healthToken, expectedHealthToken);
-              expect(deadlineSeconds, 2000000000);
+              expect(deadline, DateTime.fromMillisecondsSinceEpoch(2000000000000));
               return true;
             },
       );
@@ -109,10 +109,10 @@ void main() {
             proto: 'static',
             planToken: expectedPlanToken,
             previewHealthToken: expectedHealthToken,
-            previewDeadlineSeconds: 2000000000,
+            previewDeadline: DateTime.fromMillisecondsSinceEpoch(2000000000000),
             apply: (_) async => {},
             reconnectAndConfirmHealth:
-                ({required healthToken, required deadlineSeconds}) =>
+                ({required healthToken, required deadline}) =>
                     healthGate.future,
           ).then((result) {
             completed = true;
@@ -134,13 +134,13 @@ void main() {
         proto: 'static',
         planToken: expectedPlanToken,
         previewHealthToken: expectedHealthToken,
-        previewDeadlineSeconds: 2000000000,
+        previewDeadline: DateTime.fromMillisecondsSinceEpoch(2000000000000),
         apply: (_) async {
           applyCalls++;
           return {'health_token': expectedHealthToken, 'deadline': 2000000000};
         },
         reconnectAndConfirmHealth:
-            ({required healthToken, required deadlineSeconds}) async => false,
+            ({required healthToken, required deadline}) async => false,
       );
 
       expect(applyCalls, 1);
@@ -157,13 +157,13 @@ void main() {
         proto: 'static',
         planToken: expectedPlanToken,
         previewHealthToken: expectedHealthToken,
-        previewDeadlineSeconds: 2000000000,
+        previewDeadline: DateTime.fromMillisecondsSinceEpoch(2000000000000),
         apply: (_) async {
           applyCalls++;
           return {};
         },
         reconnectAndConfirmHealth:
-            ({required healthToken, required deadlineSeconds}) async => true,
+            ({required healthToken, required deadline}) async => true,
       );
 
       expect(result.status, 'apply_disabled');

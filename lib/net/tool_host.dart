@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/foundation.dart';
 
 import 'agent_protocol.dart';
 import 'device_profile.dart';
@@ -92,6 +93,45 @@ class WifiRejoinRequest {
 /// Trả true khi người dùng xác nhận đã kết nối được bằng Wi-Fi mới.
 typedef WifiRejoinCallback = Future<bool> Function(WifiRejoinRequest request);
 
+/// Nội dung hộp thoại chờ điện thoại nhận địa chỉ mới sau khi đổi IP LAN.
+class LanRejoinRequest {
+  const LanRejoinRequest({
+    required this.deviceAlias,
+    required this.newHost,
+    required this.deadline,
+    required this.result,
+  });
+
+  final String deviceAlias;
+
+  /// IP LAN mới của router.
+  final String newHost;
+
+  /// Sau thời điểm này router tự khôi phục IP cũ.
+  final DateTime deadline;
+
+  /// Kết quả vòng kết nối lại và xác nhận đang chạy nền: true khi router đã
+  /// xác nhận ở địa chỉ mới. Hộp thoại đóng khi future này xong.
+  final Future<bool> result;
+}
+
+/// Trả false khi người dùng chọn dừng chờ; true khi muốn chờ tới khi
+/// [LanRejoinRequest.result] xong. Không tự chốt gì: chỉ vòng kết nối lại
+/// mới gửi xác nhận cho router.
+typedef LanRejoinCallback = Future<bool> Function(LanRejoinRequest request);
+
+/// Chuỗi lỗi an toàn để ghi log: chỉ loại lỗi và mã/thông điệp ngắn, không
+/// bao giờ có token hay mật khẩu (các ngoại lệ này không mang chúng).
+String _reconnectErrorForLog(Object error) {
+  final text = switch (error) {
+    AgentErrorException(:final code) => 'agent $code',
+    OpenWrtException(:final message) => message,
+    TimeoutException() => 'timeout',
+    _ => error.runtimeType.toString(),
+  };
+  return text.length > 120 ? text.substring(0, 120) : text;
+}
+
 /// Trạng thái dùng chung, có thể thay đổi, mà các tool mạng thao tác lên.
 ///
 /// Giữ kết nối SSH, client agent chạy trên đó, và callback hỏi người dùng
@@ -118,6 +158,11 @@ class ToolHost {
   /// Do màn hình chat gán. Mặc định là "không kết nối được": không bao giờ tự
   /// chốt thay đổi Wi-Fi khi không có ai xác nhận.
   WifiRejoinCallback awaitWifiRejoin = (_) async => false;
+
+  /// Do màn hình chat gán để hiện hướng dẫn kết nối lại. Mặc định chỉ chờ
+  /// vòng kết nối lại: việc xác nhận vẫn đòi router trả lời ở địa chỉ mới,
+  /// nên không có UI cũng không chốt nhầm.
+  LanRejoinCallback awaitLanRejoin = (_) async => true;
 
   final bool networkApplyEnabled;
 
@@ -162,6 +207,24 @@ class ToolHost {
     return client;
   }
 
+  /// Do net_tools gán: thử tự kết nối khi chưa có phiên. Null thì không tự
+  /// kết nối. Không làm gì (không ném) khi không biết chọn router nào.
+  Future<void> Function()? autoConnect;
+
+  /// Như [requireClient], nhưng chưa kết nối thì tự kết nối một lần trước.
+  ///
+  /// Lỗi SSH/agent của lần tự kết nối được ném thẳng để model nói đúng nguyên
+  /// nhân. Không tự kết nối được (ví dụ nhiều router) thì trả lỗi của
+  /// [requireClient]. Không chạy khi đang đổi mạng: luồng đó tự kết nối lại.
+  /// Không cần chống gọi trùng: tool của model chạy lần lượt.
+  Future<McpClient> ensureClient() async {
+    final connect = autoConnect;
+    if (!_networkChangeInProgress && !isConnected && connect != null) {
+      await connect();
+    }
+    return requireClient();
+  }
+
   Future<void> adopt(OpenWrtSession session, McpClient client) async {
     await _session?.close();
     _session = session;
@@ -185,7 +248,7 @@ class ToolHost {
     required DeviceStore deviceStore,
     required String planToken,
     required String healthToken,
-    required int deadlineSeconds,
+    required DateTime deadline,
     required String newHost,
   }) async {
     if (!networkApplyEnabled) {
@@ -227,7 +290,7 @@ class ToolHost {
         proto: 'static',
         planToken: planToken,
         previewHealthToken: healthToken,
-        previewDeadlineSeconds: deadlineSeconds,
+        previewDeadline: deadline,
         apply: (arguments) async {
           try {
             return await oldClient.callTool('network_set_apply', arguments);
@@ -243,16 +306,36 @@ class ToolHost {
             return const <String, dynamic>{};
           }
         },
-        reconnectAndConfirmHealth:
-            ({required healthToken, required deadlineSeconds}) =>
-                _reconnectAndConfirmHealth(
-                  deviceStore: deviceStore,
-                  originalDevice: originalDevice,
-                  password: password,
-                  candidate: candidate,
-                  healthToken: healthToken,
-                  deadlineSeconds: deadlineSeconds,
-                ),
+        reconnectAndConfirmHealth: ({
+          required healthToken,
+          required deadline,
+        }) async {
+          var stopped = false;
+          final loop = _reconnectAndConfirmHealth(
+            deviceStore: deviceStore,
+            originalDevice: originalDevice,
+            password: password,
+            candidate: candidate,
+            healthToken: healthToken,
+            deadline: deadline,
+            isStopped: () => stopped,
+          );
+          final keepWaiting = await awaitLanRejoin(
+            LanRejoinRequest(
+              deviceAlias: originalDevice.alias,
+              newHost: newHost,
+              deadline: deadline,
+              result: loop,
+            ),
+          );
+          if (!keepWaiting) {
+            debugPrint('[lan] người dùng dừng chờ kết nối lại');
+            stopped = true;
+          }
+          // Luôn trả kết quả thật của vòng lặp: nếu router đã xác nhận ngay
+          // trước khi người dùng bấm dừng thì vẫn là thành công.
+          return loop;
+        },
       );
     } finally {
       _networkChangeInProgress = false;
@@ -265,17 +348,21 @@ class ToolHost {
     required String password,
     required DeviceProfile candidate,
     required String healthToken,
-    required int deadlineSeconds,
+    required DateTime deadline,
+    required bool Function() isStopped,
   }) async {
     // Địa chỉ cũ dự kiến biến mất sau khi apply. Đóng nó cũng ngăn một lệnh
     // đọc sau đó tranh chấp với luồng kết nối lại và xác nhận sức khoẻ.
     await disconnect();
-    final deadline = DateTime.fromMillisecondsSinceEpoch(
-      deadlineSeconds * Duration.millisecondsPerSecond,
-    ).subtract(const Duration(seconds: 1));
+    final left = deadline.difference(DateTime.now()).inSeconds;
+    debugPrint('[lan] chờ kết nối lại ${candidate.host}, còn $left s');
 
-    while (DateTime.now().isBefore(deadline)) {
+    var attempt = 0;
+    String? lastError;
+    while (DateTime.now().isBefore(deadline) && !isStopped()) {
+      attempt++;
       OpenWrtSession? replacement;
+      var confirmCalled = false;
       try {
         replacement = await OpenWrtSession.connect(
           candidate,
@@ -302,6 +389,7 @@ class ToolHost {
             'Router tại địa chỉ mới không báo đúng IP LAN dự kiến.',
           );
         }
+        confirmCalled = true;
         final confirmed = await replacementClient.callTool(
           'network_set_health_confirm',
           {'health_token': healthToken},
@@ -319,14 +407,30 @@ class ToolHost {
         );
         await adopt(replacement, replacementClient);
         replacement = null; // ToolHost now owns it.
+        debugPrint('[lan] đã xác nhận ở ${candidate.host} (lần $attempt)');
         return true;
-      } catch (_) {
+      } catch (error) {
         await replacement?.close();
+        final reason = _reconnectErrorForLog(error);
+        // Lỗi lặp lại giống hệt thì không ghi nữa, để log không bị ngập khi
+        // điện thoại chưa có IP mới (mỗi giây một lần).
+        if (reason != lastError) {
+          debugPrint('[lan] lần $attempt tới ${candidate.host}: $reason');
+          lastError = reason;
+        }
+        // Router đã trả lời và từ chối xác nhận (hết hạn, sai token, không
+        // còn giao dịch chờ): thử lại cũng vô ích.
+        if (confirmCalled && error is AgentErrorException) return false;
         if (DateTime.now().add(const Duration(seconds: 1)).isBefore(deadline)) {
           await Future<void>.delayed(const Duration(seconds: 1));
         }
       }
     }
+    debugPrint(
+      isStopped()
+          ? '[lan] dừng sau $attempt lần'
+          : '[lan] hết hạn sau $attempt lần, router sẽ tự rollback',
+    );
     return false;
   }
 
@@ -355,8 +459,8 @@ class ToolHost {
       );
     }
 
+    final client = await ensureClient();
     final session = _session;
-    final client = requireClient();
     if (session == null || session.isClosed) {
       throw OpenWrtException('Mất kết nối trước khi có thể đổi Wi-Fi.');
     }
@@ -484,9 +588,13 @@ class ToolHost {
         await replacement?.close();
         // Router đã trả lời và từ chối xác nhận (hết hạn, sai token, không còn
         // giao dịch chờ): thử lại cũng vô ích.
-        if (confirmCalled) return false;
-      } catch (_) {
+        if (confirmCalled) {
+          debugPrint('[wifi] router từ chối xác nhận');
+          return false;
+        }
+      } catch (error) {
         await replacement?.close();
+        debugPrint('[wifi] chưa xác nhận được: ${_reconnectErrorForLog(error)}');
       }
       if (DateTime.now().add(const Duration(seconds: 1)).isBefore(deadline)) {
         await Future<void>.delayed(const Duration(seconds: 1));
