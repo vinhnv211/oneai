@@ -32,6 +32,7 @@ size_t rb_wifi_targets_expand(const char *name, const rb_wifi_target_t **out, si
  * the target table. Returns 0 only if the command exited with status 0; that alone
  * does not prove the new settings are live. */
 int rb_wifi_reload(const char *radio, unsigned int timeout_seconds);
+int rb_wifi_reload_checked(const char *radio, unsigned int timeout_seconds);
 
 #define RB_WIFI_SSID_MAX 32U
 #define RB_WIFI_PASSWORD_MIN 8U

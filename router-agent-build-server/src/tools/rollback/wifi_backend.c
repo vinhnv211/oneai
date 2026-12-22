@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -15,6 +16,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <linux/wireless.h> /* SIOCGIWESSID; do not mix with <net/if.h> */
 
 #ifndef RB_WIFI_BIN
 #define RB_WIFI_BIN "/sbin/wifi"
@@ -223,4 +225,65 @@ int rb_wifi_live_ssid(const char *ifname, char *out, size_t out_size)
     if (count < 0) { errno = saved; return -1; }
     reply[count] = '\0';
     return find_status_ssid(reply, out, out_size);
+}
+
+#define RB_WIFI_SYNC_FIRST_SECONDS 3U   /* normal quick setting: both agree at once */
+#define RB_WIFI_SYNC_RETRY_SECONDS 30U  /* after a full down/up of one radio (~22 s measured) */
+
+/* SSID the driver itself is beaconing (what phones see), like iwconfig. */
+static int driver_ssid(const char *ifname, char *out, size_t out_size)
+{
+    struct iwreq request;
+    char essid[IW_ESSID_MAX_SIZE + 1]; /* +1: always NUL-terminated */
+    size_t length;
+    int fd;
+    int result;
+
+    (void)memset(&request, 0, sizeof(request));
+    (void)memset(essid, 0, sizeof(essid));
+    (void)snprintf(request.ifr_ifrn.ifrn_name, sizeof(request.ifr_ifrn.ifrn_name), "%s", ifname);
+    request.u.essid.pointer = essid;
+    request.u.essid.length = IW_ESSID_MAX_SIZE;
+    fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    result = ioctl(fd, SIOCGIWESSID, &request);
+    (void)close(fd);
+    if (result != 0) return -1;
+    length = strnlen(essid, IW_ESSID_MAX_SIZE); /* driver may or may not count the NUL */
+    if (length >= out_size) { errno = EOVERFLOW; return -1; }
+    (void)memcpy(out, essid, length);
+    out[length] = '\0';
+    return 0;
+}
+
+/* True once hostapd and the driver report the same SSID; polled each second up to `seconds`. */
+static bool radio_in_sync(const rb_wifi_target_t *target, unsigned int seconds)
+{
+    char from_hostapd[RB_WIFI_SSID_MAX + 1U];
+    char from_driver[RB_WIFI_SSID_MAX + 1U];
+    const struct timespec second = { 1, 0 };
+    unsigned int waited = 0U;
+    for (;;) {
+        if ((rb_wifi_live_ssid(target->section, from_hostapd, sizeof(from_hostapd)) == 0) &&
+            (driver_ssid(target->section, from_driver, sizeof(from_driver)) == 0) &&
+            (strcmp(from_hostapd, from_driver) == 0)) return true;
+        if (waited++ >= seconds) return false;
+        (void)nanosleep(&second, NULL);
+    }
+}
+
+int rb_wifi_reload_checked(const char *radio, unsigned int timeout_seconds)
+{
+    size_t index;
+    if (rb_wifi_reload(radio, timeout_seconds) != 0) return -1;
+    for (index = 0U; index < (sizeof(targets) / sizeof(targets[0])); index++) {
+        const rb_wifi_target_t *target = &targets[index];
+        if ((radio != NULL) && (strcmp(radio, target->radio) != 0)) continue; /* not reloaded */
+        if (radio_in_sync(target, RB_WIFI_SYNC_FIRST_SECONDS)) continue;
+        /* Quick setting left the driver behind. The .dat no longer differs from the
+         * last applied one, so /sbin/wifi does a full down/up of this radio only. */
+        if (rb_wifi_reload(target->radio, timeout_seconds) != 0) return -1;
+        if (!radio_in_sync(target, RB_WIFI_SYNC_RETRY_SECONDS)) { errno = EIO; return -1; }
+    }
+    return 0;
 }

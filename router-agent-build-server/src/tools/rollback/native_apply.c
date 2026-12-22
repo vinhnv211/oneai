@@ -69,7 +69,7 @@ int rb_native_apply(rb_scope_t scope, void *private_data)
 {
     static const rb_native_apply_ops_t ops = { native_connect, native_lookup, native_invoke, native_disconnect };
         /* This firmware applies Wi-Fi through its own /sbin/wifi, not ubus network.wireless. */
-    if (scope == RB_SCOPE_WIRELESS) return rb_wifi_reload(NULL, RB_WIFI_RELOAD_TIMEOUT_SECONDS);
+    if (scope == RB_SCOPE_WIRELESS) return rb_wifi_reload_checked(NULL, RB_WIFI_RELOAD_TIMEOUT_SECONDS);
     return apply_with_ops(scope, &ops, private_data);
 }
 #endif

@@ -21,7 +21,7 @@ static const rb_wifi_system_t *const wifi_system = &router_wifi_test_system;
 #define WIFI_CONFIG_ROOT ROUTER_AGENT_TEST_CONFIG_ROOT
 #else
 static const rb_wifi_system_t native_system = {
-    &rb_wifi_uci_native_ops, rb_wifi_reload, rb_wifi_live_ssid, rb_native_apply, 30U
+    &rb_wifi_uci_native_ops, rb_wifi_reload_checked, rb_wifi_live_ssid, rb_native_apply, 30U
 };
 static const rb_wifi_system_t *const wifi_system = &native_system;
 #define WIFI_STATE_ROOT "/etc/router-agent"
